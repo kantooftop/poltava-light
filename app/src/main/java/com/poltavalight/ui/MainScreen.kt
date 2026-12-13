@@ -27,7 +27,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.poltavalight.data.*
+import com.poltavalight.data.CheckResult
+import com.poltavalight.data.DailySchedule
+import com.poltavalight.data.EmergencyEvent
+import com.poltavalight.data.SavedQueue
+import com.poltavalight.data.ScheduleBlock
+import com.poltavalight.data.ScheduleRepository
+import com.poltavalight.data.ScheduleStats
+import com.poltavalight.data.SlotStatus
+import com.poltavalight.data.TimeSlot
+import com.poltavalight.data.formatDuration
+import com.poltavalight.data.groupSlotsIntoBlocks
 import com.poltavalight.ui.icons.Lucide
 import com.poltavalight.ui.theme.*
 import kotlinx.coroutines.delay
@@ -143,8 +153,12 @@ fun MainScreen(
         else -> SlotStatus.UNKNOWN
     }
     val stats = remember(schedule) { schedule?.calculateStats() }
-    val emergencies = if (!isToday || emergencyDismissed) emptyList()
-    else (checkResult?.emergencies ?: emptyList()).filter { it.isCurrentlyActive(nowMin, cal) }
+    val emergencies: List<EmergencyEvent> = if (!isToday || emergencyDismissed) {
+        emptyList()
+    } else {
+        val list: List<EmergencyEvent> = checkResult?.emergencies ?: emptyList()
+        list.filter { ev: EmergencyEvent -> ev.isCurrentlyActive(nowMin, cal) }
+    }
 
     val accent by animateColorAsState(metaOf(status).color, tween(900), label = "accent")
 
