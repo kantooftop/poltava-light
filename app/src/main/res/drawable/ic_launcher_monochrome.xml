@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 13+ Material You Themed (Monochrome) Icon: 24h Dial + Rounded Lucide Zap -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Segmented 24h Schedule Dial Arcs -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M62.054 34.066 A21.5 21.5 0 1 1 34.066 62.054"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.5" />
+
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M32.513 53.25 A21.5 21.5 0 0 1 51.008 32.709"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.5" />
+
+    <!-- Orbital NOW Marker -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54.42,32.66a2.2,2.2 0 1,0 4.4,0a2.2,2.2 0 1,0 -4.4,0" />
+
+    <!-- Rounded Lucide Zap Centerpiece -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M59.558 42.64 a2.13 2.13 0 0 0 -3.513 -2.217 l-12.78 12.78 A2.13 2.13 0 0 0 44.77 56.84 h5.683 a0.71 0.71 0 0 1 0.669 0.946 L48.442 65.36 a2.13 2.13 0 0 0 3.514 2.215 l12.78 -12.78 A2.13 2.13 0 0 0 63.23 51.16 h-5.676 a0.71 0.71 0 0 1 -0.67 -0.947 Z" />
+</vector>

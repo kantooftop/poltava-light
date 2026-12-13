@@ -101,12 +101,12 @@ class NotificationHelper(private val context: Context) {
             else -> "Аварійне"
         }
 
-        val title = "🚨 $typeLabel — Аварійне відключення!"
+        val title = "$typeLabel — Аварійне відключення!"
         val time = String.format("%d:%02d", event.beginHour, event.beginMinute)
         val text = "З $time ${event.reasonName}. ${event.note}".trim()
 
         val notification = NotificationCompat.Builder(context, CHANNEL_EMERGENCY)
-            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setSmallIcon(R.drawable.ic_lucide_zap_off)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -127,8 +127,8 @@ class NotificationHelper(private val context: Context) {
         if (!hasNotificationPermission()) return
 
         val notification = NotificationCompat.Builder(context, CHANNEL_SCHEDULE)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("📋 Графік оновлено")
+            .setSmallIcon(R.drawable.ic_lucide_refresh_cw)
+            .setContentTitle("Графік оновлено")
             .setContentText("Графік відключень ($queueName) оновився. Торкніться для перегляду.")
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
@@ -151,21 +151,21 @@ class NotificationHelper(private val context: Context) {
 
         val (title, text) = when (status) {
             SlotStatus.OFF -> Pair(
-                "⚡ Відключення за 15 хв",
+                "Відключення за 15 хв",
                 "$queueName: відключення о $startTime. Збережіть роботу та зарядіть пристрої!"
             )
             SlotStatus.SWITCHING -> Pair(
-                "⚠️ Перемикання за 15 хв",
+                "Перемикання за 15 хв",
                 "$queueName: можливе відключення або перемикання о $startTime."
             )
             else -> Pair(
-                "⚡ Зміна статусу за 15 хв",
+                "Зміна статусу за 15 хв",
                 "$queueName: зміна графіка о $startTime."
             )
         }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_REMINDER)
-            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setSmallIcon(R.drawable.ic_lucide_clock)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -185,7 +185,7 @@ class NotificationHelper(private val context: Context) {
         if (!hasNotificationPermission()) return
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ONGOING)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_charging)
+            .setSmallIcon(R.drawable.ic_lucide_zap)
             .setContentTitle("$queueName • $statusText")
             .setContentText(subtitleText)
             .setOngoing(true)
