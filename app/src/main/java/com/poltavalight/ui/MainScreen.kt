@@ -432,9 +432,17 @@ fun MainScreen(
         ) {
             HardwareChassisBackdrop()
 
+            val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+            val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
             LazyColumn(
-                modifier = Modifier.fillMaxSize().systemBarsPadding(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = statusBarTop + 8.dp,
+                    bottom = navBarBottom + 32.dp
+                ),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item(key = "top_deck", contentType = "header") {
@@ -564,13 +572,24 @@ fun MainScreen(
                 }
             }
 
-            // Native Material 3 Pull-to-Refresh indicator in TE-01 colors
-            PullToRefreshContainer(
-                state = pullRefreshState,
-                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding(),
-                containerColor = hw.panelBg,
-                contentColor = hw.powerOn
-            )
+            // Native Material 3 Pull-to-Refresh indicator — strictly hidden at rest so nothing peeks under the camera cutout
+            val showPullIndicator = pullRefreshState.isRefreshing || pullRefreshState.progress > 0.02f
+            if (showPullIndicator) {
+                val indicatorAlpha = if (pullRefreshState.isRefreshing) {
+                    1f
+                } else {
+                    ((pullRefreshState.progress - 0.02f) * 3.5f).coerceIn(0f, 1f)
+                }
+                PullToRefreshContainer(
+                    state = pullRefreshState,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .alpha(indicatorAlpha),
+                    containerColor = hw.panelBg,
+                    contentColor = hw.powerOn
+                )
+            }
 
             AnimatedVisibility(
                 visible = isLoading && !pullRefreshState.isRefreshing,
@@ -593,7 +612,8 @@ fun MainScreen(
                 onDismissRequest = { showQueueSheet = false },
                 sheetState = sheetState,
                 containerColor = hw.panelBg,
-                contentColor = hw.textPrimary
+                contentColor = hw.textPrimary,
+                windowInsets = WindowInsets(0)
             ) {
                 Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp).navigationBarsPadding()) {
                     Text(
@@ -627,7 +647,8 @@ fun MainScreen(
                 onDismissRequest = { showSettingsSheet = false },
                 sheetState = sheetState,
                 containerColor = hw.panelBg,
-                contentColor = hw.textPrimary
+                contentColor = hw.textPrimary,
+                windowInsets = WindowInsets(0)
             ) {
                 NotificationSettingsSheetContent(
                     settings = notificationSettings,

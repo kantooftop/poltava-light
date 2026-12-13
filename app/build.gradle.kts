@@ -11,8 +11,8 @@ android {
         applicationId = "com.poltavalight"
         minSdk = 26
         targetSdk = 34
-        versionCode = 5
-        versionName = "3.1"
+        versionCode = 6
+        versionName = "3.2"
         resourceConfigurations += listOf("uk", "ru", "en")
         vectorDrawables {
             useSupportLibrary = true
