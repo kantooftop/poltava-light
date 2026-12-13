@@ -49,7 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -63,13 +63,18 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.poltavalight.data.CheckResult
 import com.poltavalight.data.DailySchedule
 import com.poltavalight.data.EmergencyEvent
@@ -82,21 +87,27 @@ import com.poltavalight.data.TimeSlot
 import com.poltavalight.data.formatDuration
 import com.poltavalight.data.groupSlotsIntoBlocks
 import com.poltavalight.ui.icons.Lucide
-import com.poltavalight.ui.theme.*
+import com.poltavalight.ui.theme.HardwarePalette
+import com.poltavalight.ui.theme.LocalHardwarePalette
 import kotlinx.coroutines.delay
 import java.util.Calendar
 import java.util.Locale
 import kotlin.math.cos
+import kotlin.math.round
 import kotlin.math.sin
 
 // ====================================================================
-// PoltavaLight v2.1 — "Aurora Night" UI + Motion System
-// Built with Stitch design tokens, Lucide SVGs, better-ui & animation-systems.
+// PoltavaLight v3.0 — Tactile Hardware UI (B1: TE-01 Field / B2: NTH-24 OLED)
+// Optimized per mobile-performance.md, touch-psychology.md & app-design-system:
+//  • Zero 1-second root recomposition storm (isolated leaf LiveCountdownText)
+//  • Lifecycle-gated timers (0% background CPU when screen is off)
+//  • Stable LazyColumn keys & contentTypes + @Immutable models
+//  • >= 48dp touch targets & physical 3D mechanical keycap travel
 // ====================================================================
 
 private val Tabular = TextStyle(fontFeatureSettings = "tnum")
+private val MonoTabular = TextStyle(fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum")
 
-// Exact motion tokens (better-ui & animation-systems)
 private val EaseStandard = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 private val EaseOut = CubicBezierEasing(0.0f, 0.0f, 0.2f, 1.0f)
 
@@ -119,39 +130,44 @@ private fun rememberSystemReducedMotion(): Boolean {
 }
 
 /**
- * Tactile press feedback (better-ui: exact 0.96 scale over 150ms ease-out;
- * disabled elements never scale; GPU graphicsLayer transform only).
+ * Physical mechanical key press modifier:
+ * Depresses downward (+2dp Y) and scales to 0.97f over 120ms ease-out on GPU layer.
  */
-private fun Modifier.pressableClick(
+private fun Modifier.hardwareKeyClick(
     enabled: Boolean = true,
+    travelDp: Dp = 1.8.dp,
     onClick: () -> Unit
 ): Modifier = composed {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val reducedMotion = LocalReducedMotion.current
-    val targetScale = if (enabled && isPressed && !reducedMotion) 0.96f else 1f
+    val activePress = enabled && isPressed && !reducedMotion
     val scale by animateFloatAsState(
-        targetValue = targetScale,
-        animationSpec = tween(durationMillis = 150, easing = EaseOut),
-        label = "pressScale"
+        targetValue = if (activePress) 0.97f else 1f,
+        animationSpec = tween(durationMillis = 120, easing = EaseOut),
+        label = "hwKeyScale"
+    )
+    val travelPx = with(LocalDensity.current) { travelDp.toPx() }
+    val offsetY by animateFloatAsState(
+        targetValue = if (activePress) travelPx else 0f,
+        animationSpec = tween(durationMillis = 120, easing = EaseOut),
+        label = "hwKeyTravel"
     )
     this
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
+            translationY = offsetY
         }
         .clickable(
             interactionSource = interactionSource,
             indication = LocalIndication.current,
             enabled = enabled,
+            role = Role.Button,
             onClick = onClick
         )
 }
 
-/**
- * Staggered first-load entrance (better-ui & animation-systems: fade + 14dp rise
- * over 340ms with 65ms stagger; skipped after initial mount or under reduced motion).
- */
 @Composable
 private fun StaggeredEntrance(
     index: Int,
@@ -164,13 +180,10 @@ private fun StaggeredEntrance(
         return
     }
     val progress = remember { Animatable(0f) }
-    val offsetPx = with(LocalDensity.current) { 14.dp.toPx() }
+    val offsetPx = with(LocalDensity.current) { 12.dp.toPx() }
     LaunchedEffect(Unit) {
-        delay(index * 65L)
-        progress.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(durationMillis = 340, easing = EaseStandard)
-        )
+        delay(index * 55L)
+        progress.animateTo(1f, tween(durationMillis = 300, easing = EaseStandard))
     }
     Box(
         Modifier.graphicsLayer {
@@ -182,9 +195,6 @@ private fun StaggeredEntrance(
     }
 }
 
-/**
- * Contextual icon cross-fade (better-ui: scale + opacity swap, shorter exit than enter, bounce = 0).
- */
 @Composable
 private fun <T> AnimatedIconSwap(
     targetState: T,
@@ -195,27 +205,27 @@ private fun <T> AnimatedIconSwap(
         targetState = targetState,
         transitionSpec = {
             if (reducedMotion) {
-                fadeIn(tween(120)) togetherWith fadeOut(tween(90))
+                fadeIn(tween(100)) togetherWith fadeOut(tween(80))
             } else {
-                (fadeIn(tween(240, easing = EaseStandard)) +
-                    scaleIn(initialScale = 0.55f, animationSpec = tween(240, easing = EaseStandard))) togetherWith
-                    (fadeOut(tween(140, easing = EaseOut)) +
-                        scaleOut(targetScale = 0.72f, animationSpec = tween(140, easing = EaseOut)))
+                (fadeIn(tween(200, easing = EaseStandard)) +
+                    scaleIn(initialScale = 0.6f, animationSpec = tween(200, easing = EaseStandard))) togetherWith
+                    (fadeOut(tween(120, easing = EaseOut)) +
+                        scaleOut(targetScale = 0.75f, animationSpec = tween(120, easing = EaseOut)))
             }
         },
-        label = "iconSwap"
+        label = "hwIconSwap"
     ) { state ->
         content(state)
     }
 }
 
-private data class StatusMeta(val color: Color, val label: String, val icon: ImageVector)
+private data class StatusMeta(val color: Color, val label: String, val code: String, val icon: ImageVector)
 
-private fun metaOf(s: SlotStatus): StatusMeta = when (s) {
-    SlotStatus.ON -> StatusMeta(PowerOn, "Світло є", Lucide.Lightbulb)
-    SlotStatus.OFF -> StatusMeta(PowerOff, "Світла немає", Lucide.LightbulbOff)
-    SlotStatus.SWITCHING -> StatusMeta(PowerSwitching, "Можливе перемикання", Lucide.Zap)
-    SlotStatus.UNKNOWN -> StatusMeta(PowerUnknown, "Немає даних", Lucide.CloudOff)
+private fun HardwarePalette.metaOf(s: SlotStatus): StatusMeta = when (s) {
+    SlotStatus.ON -> StatusMeta(powerOn, "Світло є", "GRID:ON", Lucide.Lightbulb)
+    SlotStatus.OFF -> StatusMeta(powerOff, "Світла немає", "GRID:CUT", Lucide.LightbulbOff)
+    SlotStatus.SWITCHING -> StatusMeta(powerSwitching, "Можливе перемикання", "GRID:SW", Lucide.Zap)
+    SlotStatus.UNKNOWN -> StatusMeta(powerUnknown, "Немає даних", "NO-DATA", Lucide.CloudOff)
 }
 
 private fun actionWord(s: SlotStatus): String = when (s) {
@@ -235,8 +245,7 @@ private fun formatCountdown(sec: Int): String {
     val h = sec / 3600
     val m = (sec % 3600) / 60
     val s = sec % 60
-    return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s)
-    else String.format(Locale.US, "%02d:%02d", m, s)
+    return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
 }
 
 private fun formatHours(h: Double): String =
@@ -244,6 +253,73 @@ private fun formatHours(h: Double): String =
 
 private fun currentBlockOf(blocks: List<ScheduleBlock>, nowMin: Int): ScheduleBlock? =
     blocks.firstOrNull { nowMin >= it.startMin() && nowMin < it.endMin() }
+
+/**
+ * Minute-level lifecycle-aware clock: updates ONLY once every 60 seconds while RESUMED,
+ * preventing 1-second recomposition storms across the entire screen.
+ */
+@Composable
+private fun rememberCurrentMinute(): Pair<Int, Calendar> {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var tick by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                tick = System.currentTimeMillis()
+                val sleepMs = (60_000L - (tick % 60_000L) + 50L).coerceIn(500L, 60_050L)
+                delay(sleepMs)
+            }
+        }
+    }
+
+    return remember(tick / 60_000L) {
+        val c = Calendar.getInstance().apply { timeInMillis = tick }
+        val mins = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
+        mins to c
+    }
+}
+
+/**
+ * Isolated leaf composable for 1-second digital countdown.
+ * Only this single Text recomposes each second while screen is RESUMED!
+ */
+@Composable
+private fun LiveCountdownText(
+    endMinutes: Int,
+    color: Color,
+    fontSizeSp: Int = 34
+) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(lifecycleOwner, endMinutes) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                nowMillis = System.currentTimeMillis()
+                val sleepMs = (1000L - (nowMillis % 1000L)).coerceIn(100L, 1000L)
+                delay(sleepMs)
+            }
+        }
+    }
+
+    val remainSec = remember(nowMillis / 1000L, endMinutes) {
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+        val curSec = cal.get(Calendar.HOUR_OF_DAY) * 3600 +
+            cal.get(Calendar.MINUTE) * 60 +
+            cal.get(Calendar.SECOND)
+        (endMinutes * 60 - curSec).coerceAtLeast(0)
+    }
+
+    Text(
+        text = formatCountdown(remainSec),
+        color = color,
+        fontSize = fontSizeSp.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.5).sp,
+        style = MonoTabular
+    )
+}
 
 // ====================================================================
 // MAIN SCREEN
@@ -260,12 +336,18 @@ fun MainScreen(
     savedQueues: List<SavedQueue>,
     isNotificationsEnabled: Boolean,
     allQueues: Map<String, DailySchedule?>,
+    hardwareVariant: Int = 0,
+    onToggleHardwareVariant: (Int) -> Unit = {},
     onQueueSelected: (SavedQueue) -> Unit,
     onToggleNotifications: () -> Unit,
     onRefresh: () -> Unit,
     onShare: (String) -> Unit
 ) {
+    val hw = LocalHardwarePalette.current
     val reducedMotion = rememberSystemReducedMotion()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val haptic = LocalHapticFeedback.current
+
     var dayIndex by rememberSaveable { mutableIntStateOf(0) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showPast by rememberSaveable { mutableStateOf(false) }
@@ -273,37 +355,28 @@ fun MainScreen(
     var plannerHours by rememberSaveable { mutableIntStateOf(2) }
     var entranceCompleted by rememberSaveable { mutableStateOf(false) }
     val alreadyEnteredOnMount = remember { entranceCompleted }
-    val haptic = LocalHapticFeedback.current
 
     LaunchedEffect(Unit) {
         if (!entranceCompleted) {
-            delay(650L)
+            delay(550L)
             entranceCompleted = true
         }
     }
 
-    // 1-second clock
-    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1000)
-            nowMillis = System.currentTimeMillis()
-        }
-    }
-    val cal = remember(nowMillis) { Calendar.getInstance().apply { timeInMillis = nowMillis } }
-    val nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-    val nowSec = cal.get(Calendar.SECOND)
+    val (nowMin, cal) = rememberCurrentMinute()
 
     val isToday = dayIndex == 0
     val schedule: DailySchedule? = if (isToday) checkResult?.schedule else checkResult?.tomorrowSchedule
     val hasTomorrow = checkResult?.tomorrowSchedule != null
 
-    // Auto-poll for tomorrow's schedule while the tab is open and empty
-    LaunchedEffect(dayIndex, schedule == null) {
+    // Lifecycle-gated auto-poll for tomorrow's schedule while tab is open and empty
+    LaunchedEffect(lifecycleOwner, dayIndex, schedule == null) {
         if (dayIndex == 1 && schedule == null) {
-            while (true) {
-                delay(180_000L)
-                onRefresh()
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (true) {
+                    delay(180_000L)
+                    onRefresh()
+                }
             }
         }
     }
@@ -311,25 +384,36 @@ fun MainScreen(
     val slots = schedule?.slots ?: emptyList()
     val blocks = remember(schedule) { groupSlotsIntoBlocks(slots) }
     val refMin = if (isToday) nowMin else -1
-    val currentBlock = if (isToday) currentBlockOf(blocks, nowMin) else null
-    val nextBlock = currentBlock?.let { cb -> blocks.firstOrNull { it.startMin() >= cb.endMin() } }
+    val currentBlock = remember(blocks, nowMin, isToday) {
+        if (isToday) currentBlockOf(blocks, nowMin) else null
+    }
+    val nextBlock = remember(blocks, currentBlock) {
+        currentBlock?.let { cb -> blocks.firstOrNull { it.startMin() >= cb.endMin() } }
+    }
     val status = when {
         currentBlock != null -> currentBlock.status
         !isToday -> blocks.firstOrNull()?.status ?: SlotStatus.UNKNOWN
         else -> SlotStatus.UNKNOWN
     }
     val stats = remember(schedule) { schedule?.calculateStats() }
-    val emergencies: List<EmergencyEvent> = if (!isToday || emergencyDismissed) {
-        emptyList()
-    } else {
-        val list: List<EmergencyEvent> = checkResult?.emergencies ?: emptyList()
-        list.filter { ev: EmergencyEvent -> ev.isCurrentlyActive(nowMin, cal) }
+    val emergencies: List<EmergencyEvent> = remember(checkResult, isToday, emergencyDismissed, nowMin) {
+        if (!isToday || emergencyDismissed) {
+            emptyList()
+        } else {
+            val list: List<EmergencyEvent> = checkResult?.emergencies ?: emptyList()
+            list.filter { ev: EmergencyEvent -> ev.isCurrentlyActive(nowMin, cal) }
+        }
     }
 
     val accent by animateColorAsState(
-        targetValue = metaOf(status).color,
-        animationSpec = tween(durationMillis = 750, easing = EaseStandard),
-        label = "accent"
+        targetValue = hw.metaOf(status).color,
+        animationSpec = tween(durationMillis = 320, easing = EaseStandard),
+        label = "hwAccent"
+    )
+    val chassisColor by animateColorAsState(
+        targetValue = hw.chassisBg,
+        animationSpec = tween(durationMillis = 260, easing = EaseStandard),
+        label = "chassisBg"
     )
 
     val doRefresh = {
@@ -342,20 +426,25 @@ fun MainScreen(
     }
 
     CompositionLocalProvider(LocalReducedMotion provides reducedMotion) {
-        Box(Modifier.fillMaxSize().background(RevolutBlack)) {
-            AuroraBackground(accent)
+        Box(Modifier.fillMaxSize().background(chassisColor)) {
+            HardwareChassisBackdrop(isStealthOled = hw.isStealthOled)
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize().systemBarsPadding(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                item {
+                item(key = "top_deck", contentType = "header") {
                     StaggeredEntrance(0, alreadyEnteredOnMount) {
-                        TopBar(
+                        HardwareTopDeck(
                             queue = selectedQueueNumber,
                             isCharging = isCharging,
                             notificationsOn = isNotificationsEnabled,
+                            hardwareVariant = hardwareVariant,
+                            onSwitchVariant = { v ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleHardwareVariant(v)
+                            },
                             onQueueClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 showQueueSheet = true
@@ -373,9 +462,10 @@ fun MainScreen(
                         )
                     }
                 }
-                item {
+
+                item(key = "day_toggle", contentType = "day_switcher") {
                     StaggeredEntrance(1, alreadyEnteredOnMount) {
-                        DaySwitcher(dayIndex, hasTomorrow) { newDay ->
+                        HardwareDayToggle(dayIndex, hasTomorrow) { newDay ->
                             if (newDay != dayIndex) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 dayIndex = newDay
@@ -384,58 +474,51 @@ fun MainScreen(
                     }
                 }
 
-                item {
-                    AnimatedVisibility(
-                        visible = checkResult?.error != null,
-                        enter = fadeIn(tween(240, easing = EaseStandard)) + expandVertically(tween(260, easing = EaseStandard)),
-                        exit = fadeOut(tween(150, easing = EaseOut)) + shrinkVertically(tween(150, easing = EaseOut))
-                    ) {
-                        ErrorBanner(hasCache = schedule != null, onRetry = doRefresh)
+                if (checkResult?.error != null) {
+                    item(key = "error_banner", contentType = "banner") {
+                        HardwareErrorBanner(hasCache = schedule != null, onRetry = doRefresh)
                     }
                 }
 
-                item {
-                    AnimatedVisibility(
-                        visible = emergencies.isNotEmpty(),
-                        enter = fadeIn(tween(260, easing = EaseStandard)) + expandVertically(tween(280, easing = EaseStandard)),
-                        exit = fadeOut(tween(150, easing = EaseOut)) + shrinkVertically(tween(150, easing = EaseOut))
-                    ) {
-                        if (emergencies.isNotEmpty()) {
-                            EmergencyBanner(emergencies) { emergencyDismissed = true }
+                if (emergencies.isNotEmpty()) {
+                    item(key = "emergency_banner", contentType = "banner") {
+                        HardwareEmergencyBanner(emergencies) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            emergencyDismissed = true
                         }
                     }
                 }
 
-                item {
+                item(key = "hero_deck", contentType = "hero") {
                     StaggeredEntrance(2, alreadyEnteredOnMount) {
                         AnimatedContent(
-                            targetState = Pair(isToday, !isToday && schedule == null),
+                            targetState = Triple(isToday, !isToday && schedule == null, hardwareVariant),
                             transitionSpec = {
                                 if (reducedMotion) {
-                                    fadeIn(tween(140)) togetherWith fadeOut(tween(100))
+                                    fadeIn(tween(120)) togetherWith fadeOut(tween(90))
                                 } else {
                                     val dir = if (!targetState.first && initialState.first) 1 else -1
-                                    (fadeIn(tween(240, easing = EaseStandard)) +
-                                        slideInHorizontally(tween(260, easing = EaseStandard)) { it / 14 * dir }) togetherWith
-                                        (fadeOut(tween(140, easing = EaseOut)) +
-                                            slideOutHorizontally(tween(150, easing = EaseOut)) { -it / 18 * dir })
+                                    (fadeIn(tween(220, easing = EaseStandard)) +
+                                        slideInHorizontally(tween(240, easing = EaseStandard)) { it / 16 * dir }) togetherWith
+                                        (fadeOut(tween(130, easing = EaseOut)) +
+                                            slideOutHorizontally(tween(140, easing = EaseOut)) { -it / 20 * dir })
                                 }
                             },
-                            label = "dayHeroSwap"
-                        ) { (_, showEmptyTomorrow) ->
+                            label = "heroSwap"
+                        ) { (_, showEmptyTomorrow, variant) ->
                             if (showEmptyTomorrow) {
-                                EmptyTomorrowCard(isLoading, doRefresh)
+                                HardwareEmptyTomorrowDeck(isLoading, doRefresh)
                             } else {
-                                HeroDialCard(
+                                HardwareHeroDeck(
                                     slots = slots,
                                     blocks = blocks,
                                     status = status,
                                     currentBlock = currentBlock,
                                     nextBlock = nextBlock,
                                     nowMin = nowMin,
-                                    nowSec = nowSec,
                                     isToday = isToday,
-                                    accent = accent
+                                    accent = accent,
+                                    isRadarMode = variant == 1
                                 )
                             }
                         }
@@ -443,27 +526,27 @@ fun MainScreen(
                 }
 
                 if (isToday || schedule != null) {
-                    item {
+                    item(key = "refresh_key", contentType = "cta") {
                         StaggeredEntrance(3, alreadyEnteredOnMount) {
-                            RefreshBar(isLoading, lastCheckTime, doRefresh)
+                            MechanicalRefreshKey(isLoading, lastCheckTime, accent, doRefresh)
                         }
                     }
-                    item {
+                    item(key = "stats_row", contentType = "stats") {
                         StaggeredEntrance(4, alreadyEnteredOnMount) {
-                            StatsRow(stats)
+                            HardwareStatsRow(stats)
                         }
                     }
                     if (blocks.isNotEmpty()) {
-                        item {
+                        item(key = "planner_deck", contentType = "planner") {
                             StaggeredEntrance(5, alreadyEnteredOnMount) {
-                                PlannerCard(blocks, refMin, plannerHours) { h ->
+                                HardwarePlannerDeck(blocks, refMin, plannerHours) { h ->
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     plannerHours = h
                                 }
                             }
                         }
-                        item {
-                            TimelineCard(blocks, refMin, showPast) {
+                        item(key = "timeline_deck", contentType = "timeline") {
+                            HardwareTimelineDeck(blocks, refMin, showPast) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 showPast = !showPast
                             }
@@ -471,14 +554,16 @@ fun MainScreen(
                     }
                 }
 
-                item {
-                    AllQueuesCard(allQueues, selectedQueueNumber, nowMin, selectQueue)
+                item(key = "all_queues_deck", contentType = "queues") {
+                    HardwareQueueSwitchboard(allQueues, selectedQueueNumber, nowMin, selectQueue)
                 }
-                item {
+
+                item(key = "footer", contentType = "footer") {
                     Text(
-                        text = "Дані: АТ «Полтаваобленерго» · poe.pl.ua\nОновлено $lastCheckTime",
-                        color = RevolutTextMuted,
+                        text = "POE-GRID TELEMETRY // poe.pl.ua · SYNC: $lastCheckTime",
+                        color = hw.textMuted,
                         fontSize = 11.sp,
+                        style = MonoTabular,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
                     )
@@ -487,13 +572,13 @@ fun MainScreen(
 
             AnimatedVisibility(
                 visible = isLoading,
-                enter = fadeIn(tween(180)),
+                enter = fadeIn(tween(150)),
                 exit = fadeOut(tween(150)),
                 modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding()
             ) {
                 LinearProgressIndicator(
                     modifier = Modifier.fillMaxWidth().height(2.dp),
-                    color = AccentCyan,
+                    color = hw.powerOn,
                     trackColor = Color.Transparent
                 )
             }
@@ -504,19 +589,27 @@ fun MainScreen(
             ModalBottomSheet(
                 onDismissRequest = { showQueueSheet = false },
                 sheetState = sheetState,
-                containerColor = RevolutCard,
-                contentColor = RevolutTextPrimary
+                containerColor = hw.panelBg,
+                contentColor = hw.textPrimary
             ) {
                 Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp).navigationBarsPadding()) {
-                    Text("Оберіть чергу", color = RevolutTextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "КОМУТАТОР ЧЕРГ // ПОЛТАВА",
+                        color = hw.textMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = MonoTabular
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text("Оберіть вашу чергу", color = hw.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Номер черги вказано в особовому рахунку або на сайті poe.pl.ua",
-                        color = RevolutTextSecondary,
-                        fontSize = 13.sp
+                        "Усі 12 підчерг завантажено в локальний кеш — перемикання миттєве",
+                        color = hw.textSecondary,
+                        fontSize = 12.sp
                     )
                     Spacer(Modifier.height(16.dp))
-                    QueueGrid(allQueues, selectedQueueNumber, nowMin) { q ->
+                    HardwareQueueGrid(allQueues, selectedQueueNumber, nowMin) { q ->
                         selectQueue(q)
                         showQueueSheet = false
                     }
@@ -527,77 +620,76 @@ fun MainScreen(
 }
 
 // ====================================================================
-// BACKGROUND
+// HARDWARE CHASSIS BACKDROP (Engraved Grid for B1 / Dot-Matrix for B2)
 // ====================================================================
 @Composable
-private fun AuroraBackground(accent: Color) {
-    val reducedMotion = LocalReducedMotion.current
-    val phase = if (reducedMotion) {
-        0.35f
-    } else {
-        val t = rememberInfiniteTransition(label = "aurora")
-        val p by t.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(16000, easing = LinearEasing), RepeatMode.Reverse),
-            label = "phase"
-        )
-        p
-    }
+private fun HardwareChassisBackdrop(isStealthOled: Boolean) {
     Canvas(Modifier.fillMaxSize()) {
-        val w = size.width
-        val h = size.height
-        val c1 = Offset(w * (0.15f + 0.6f * phase), h * 0.06f)
-        drawCircle(
-            brush = Brush.radialGradient(listOf(accent.copy(alpha = 0.30f), Color.Transparent), center = c1, radius = w),
-            radius = w,
-            center = c1
-        )
-        val c2 = Offset(w * (0.95f - 0.5f * phase), h * 0.5f)
-        drawCircle(
-            brush = Brush.radialGradient(listOf(AccentIndigo.copy(alpha = 0.16f), Color.Transparent), center = c2, radius = w * 0.85f),
-            radius = w * 0.85f,
-            center = c2
-        )
+        if (isStealthOled) {
+            // Subtle Nothing-OS dot-matrix perforation on pure #000000 OLED
+            val step = 18.dp.toPx()
+            val dotColor = Color(0xFF171A22)
+            var y = step
+            while (y < size.height) {
+                var x = step
+                while (x < size.width) {
+                    drawCircle(dotColor, radius = 1.15f, center = Offset(x, y))
+                    x += step
+                }
+                y += step
+            }
+        } else {
+            // Subtle Braun/TE instrument calibration hairlines
+            val lineColor = Color(0x09FFFFFF)
+            val step = 72.dp.toPx()
+            var y = step
+            while (y < size.height) {
+                drawLine(lineColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+                y += step
+            }
+        }
     }
 }
 
 // ====================================================================
-// BUILDING BLOCKS
+// HARDWARE MODULE PANEL (Beveled anodized deck / Carbon module)
 // ====================================================================
 @Composable
-private fun GlassCard(
+private fun HardwareModule(
     modifier: Modifier = Modifier,
-    glow: Color? = null,
-    contentPadding: Dp = 18.dp,
+    contentPadding: Dp = 16.dp,
+    accentBorder: Color? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val shape = RoundedCornerShape(28.dp)
-    val glowModifier = if (glow != null) {
-        Modifier.background(
-            Brush.radialGradient(
-                listOf(glow.copy(alpha = 0.14f), Color.Transparent),
-                center = Offset(0f, 0f),
-                radius = 900f
-            )
-        )
-    } else Modifier
+    val hw = LocalHardwarePalette.current
+    val shape = RoundedCornerShape(18.dp)
+    val borderBrush = if (accentBorder != null) {
+        Brush.verticalGradient(listOf(accentBorder.copy(alpha = 0.55f), accentBorder.copy(alpha = 0.2f)))
+    } else {
+        Brush.verticalGradient(listOf(hw.bevelTop, hw.border))
+    }
+
     Column(
         modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(Brush.verticalGradient(listOf(RevolutCard.copy(alpha = 0.88f), RevolutBlack.copy(alpha = 0.88f))))
-            .then(glowModifier)
-            .border(1.dp, CardBorderBrush, shape)
+            .background(hw.panelBg)
+            .border(1.dp, borderBrush, shape)
             .padding(contentPadding),
         content = content
     )
 }
 
 @Composable
-private fun IconBadge(icon: ImageVector, color: Color, size: Dp = 36.dp) {
+private fun HardwareIconWell(icon: ImageVector, color: Color, size: Dp = 36.dp) {
+    val hw = LocalHardwarePalette.current
+    val shape = RoundedCornerShape(10.dp)
     Box(
-        Modifier.size(size).clip(RoundedCornerShape(12.dp)).background(color.copy(alpha = 0.15f)),
+        Modifier
+            .size(size)
+            .clip(shape)
+            .background(hw.recessedBg)
+            .border(1.dp, color.copy(alpha = 0.28f), shape),
         contentAlignment = Alignment.Center
     ) {
         Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(size * 0.5f))
@@ -605,14 +697,31 @@ private fun IconBadge(icon: ImageVector, color: Color, size: Dp = 36.dp) {
 }
 
 @Composable
-private fun CardHeader(icon: ImageVector, color: Color, title: String, subtitle: String? = null, trailing: @Composable () -> Unit = {}) {
+private fun ModuleHeader(
+    icon: ImageVector,
+    color: Color,
+    code: String,
+    title: String,
+    subtitle: String? = null,
+    trailing: @Composable () -> Unit = {}
+) {
+    val hw = LocalHardwarePalette.current
     Row(verticalAlignment = Alignment.CenterVertically) {
-        IconBadge(icon, color)
+        HardwareIconWell(icon, color)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, color = RevolutTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    code,
+                    color = hw.textMuted,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = MonoTabular
+                )
+            }
+            Text(title, color = hw.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             if (subtitle != null) {
-                Text(subtitle, color = RevolutTextSecondary, fontSize = 12.sp, lineHeight = 16.sp)
+                Text(subtitle, color = hw.textSecondary, fontSize = 12.sp, lineHeight = 16.sp)
             }
         }
         trailing()
@@ -620,22 +729,39 @@ private fun CardHeader(icon: ImageVector, color: Color, title: String, subtitle:
 }
 
 @Composable
-private fun IconCircleButton(
+private fun HardwareSquareButton(
     icon: ImageVector,
     tint: Color,
     contentDescription: String,
+    isActive: Boolean = false,
     onClick: () -> Unit
 ) {
-    val animatedTint by animateColorAsState(tint, tween(180, easing = EaseStandard), label = "btnTint")
+    val hw = LocalHardwarePalette.current
+    val shape = RoundedCornerShape(12.dp)
+    val animatedTint by animateColorAsState(tint, tween(160), label = "hwBtnTint")
     Box(
         Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(RevolutSecondary.copy(alpha = 0.85f))
-            .border(1.dp, RevolutCardBorder, CircleShape)
-            .pressableClick(onClick = onClick),
+            .size(48.dp) // 48dp Android Material touch target standard
+            .clip(shape)
+            .background(hw.secondaryBg)
+            .border(
+                width = 1.dp,
+                color = if (isActive) tint.copy(alpha = 0.55f) else hw.border,
+                shape = shape
+            )
+            .hardwareKeyClick(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
+        if (isActive) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(5.dp)
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(tint)
+            )
+        }
         AnimatedIconSwap(icon) { ic ->
             Icon(ic, contentDescription = contentDescription, tint = animatedTint, modifier = Modifier.size(20.dp))
         }
@@ -643,228 +769,283 @@ private fun IconCircleButton(
 }
 
 @Composable
-private fun PulsingDot(color: Color) {
+private fun LiveLedDot(color: Color, size: Dp = 8.dp) {
     val reducedMotion = LocalReducedMotion.current
-    if (reducedMotion) {
-        Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(color))
-        }
-        return
+    val alpha = if (reducedMotion) {
+        1f
+    } else {
+        val t = rememberInfiniteTransition(label = "ledBlink")
+        val a by t.animateFloat(
+            initialValue = 1f,
+            targetValue = 0.35f,
+            animationSpec = infiniteRepeatable(tween(1400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "a"
+        )
+        a
     }
-    val t = rememberInfiniteTransition(label = "pulse")
-    val s by t.animateFloat(1f, 2.5f, infiniteRepeatable(tween(1700, easing = EaseOut), RepeatMode.Restart), label = "s")
-    val a by t.animateFloat(0.55f, 0f, infiniteRepeatable(tween(1700, easing = EaseOut), RepeatMode.Restart), label = "a")
-    Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
-        Box(Modifier.size(8.dp).scale(s).alpha(a).clip(CircleShape).background(color))
-        Box(Modifier.size(8.dp).clip(CircleShape).background(color))
-    }
-}
-
-@Composable
-private fun ProgressTrack(progress: Float, color: Color, height: Dp = 6.dp) {
-    val animated by animateFloatAsState(
-        targetValue = progress.coerceIn(0f, 1f),
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow),
-        label = "progress"
-    )
-    Box(
-        Modifier.fillMaxWidth().height(height).clip(CircleShape).background(Color.White.copy(alpha = 0.07f))
-    ) {
+    Box(Modifier.size(size + 6.dp), contentAlignment = Alignment.Center) {
         Box(
             Modifier
-                .fillMaxWidth(animated)
-                .fillMaxHeight()
+                .size(size + 5.dp)
+                .alpha(alpha * 0.28f)
                 .clip(CircleShape)
-                .background(Brush.horizontalGradient(listOf(color.copy(alpha = 0.55f), color)))
+                .background(color)
+        )
+        Box(
+            Modifier
+                .size(size)
+                .alpha(alpha)
+                .clip(CircleShape)
+                .background(color)
         )
     }
 }
 
 @Composable
-private fun Pill(text: String, color: Color) {
+private fun HardwareTag(text: String, color: Color) {
+    val shape = RoundedCornerShape(6.dp)
     Text(
         text = text,
         color = color,
         fontSize = 10.sp,
         fontWeight = FontWeight.Bold,
+        style = MonoTabular,
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(color.copy(alpha = 0.16f))
+            .clip(shape)
+            .background(color.copy(alpha = 0.15f))
+            .border(1.dp, color.copy(alpha = 0.35f), shape)
             .padding(horizontal = 7.dp, vertical = 3.dp)
     )
 }
 
 // ====================================================================
-// TOP BAR (Smooth rolling queue title + animated charging state)
+// TOP INSTRUMENT DECK (Queue selector + B1/B2 Hardware Switch + Actions)
 // ====================================================================
 @Composable
-private fun TopBar(
+private fun HardwareTopDeck(
     queue: String,
     isCharging: Boolean,
     notificationsOn: Boolean,
+    hardwareVariant: Int,
+    onSwitchVariant: (Int) -> Unit,
     onQueueClick: () -> Unit,
     onToggleNotifications: () -> Unit,
     onShare: () -> Unit
 ) {
+    val hw = LocalHardwarePalette.current
     val reducedMotion = LocalReducedMotion.current
-    Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Lucide.MapPin, contentDescription = null, tint = RevolutTextMuted, modifier = Modifier.size(13.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Полтавська область", color = RevolutTextMuted, fontSize = 12.sp)
-                }
-                Row(
-                    Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .pressableClick(onClick = onQueueClick)
-                        .padding(vertical = 2.dp, horizontal = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "Черга ",
-                        color = RevolutTextPrimary,
-                        fontSize = 30.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.6).sp
-                    )
-                    AnimatedContent(
-                        targetState = queue,
-                        transitionSpec = {
-                            if (reducedMotion) {
-                                fadeIn(tween(120)) togetherWith fadeOut(tween(90))
-                            } else {
-                                (fadeIn(tween(220, easing = EaseStandard)) +
-                                    slideInVertically(tween(220, easing = EaseStandard)) { it / 2 }) togetherWith
-                                    (fadeOut(tween(130, easing = EaseOut)) +
-                                        slideOutVertically(tween(130, easing = EaseOut)) { -it / 2 })
-                            }
-                        },
-                        label = "queueRoll"
-                    ) { q ->
+
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        // Upper engraved serial bar + B1/B2 hardware skin toggle
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Lucide.MapPin, contentDescription = null, tint = hw.textMuted, modifier = Modifier.size(12.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = if (hw.isStealthOled) "POE // NTH-24 STEALTH" else "POE // TE-01 FIELD",
+                color = hw.textMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                style = MonoTabular
+            )
+            Spacer(Modifier.weight(1f))
+
+            // Physical B1 / B2 Hardware Variant Switcher
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(hw.recessedBg)
+                    .border(1.dp, hw.border, RoundedCornerShape(10.dp))
+                    .padding(2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf(0 to "TE-01", 1 to "OLED").forEach { (id, label) ->
+                    val active = hardwareVariant == id
+                    Box(
+                        Modifier
+                            .heightIn(min = 32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (active) hw.highlightBg else Color.Transparent)
+                            .hardwareKeyClick { onSwitchVariant(id) }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Text(
-                            q,
-                            color = RevolutTextPrimary,
-                            fontSize = 30.sp,
+                            text = label,
+                            color = if (active) hw.powerOn else hw.textMuted,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.6).sp,
-                            style = Tabular
+                            style = MonoTabular
                         )
                     }
-                    Spacer(Modifier.width(4.dp))
-                    Icon(Lucide.ChevronDown, contentDescription = "Змінити чергу", tint = RevolutTextSecondary, modifier = Modifier.size(22.dp))
                 }
             }
-            IconCircleButton(
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        // Main Queue Selector & Action Keys (all >= 48dp touch targets)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .hardwareKeyClick(onClick = onQueueClick)
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "ЧЕРГА ",
+                    color = hw.textPrimary,
+                    fontSize = 27.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.5).sp
+                )
+                AnimatedContent(
+                    targetState = queue,
+                    transitionSpec = {
+                        if (reducedMotion) {
+                            fadeIn(tween(100)) togetherWith fadeOut(tween(80))
+                        } else {
+                            (fadeIn(tween(200, easing = EaseStandard)) +
+                                slideInVertically(tween(200, easing = EaseStandard)) { it / 2 }) togetherWith
+                                (fadeOut(tween(120, easing = EaseOut)) +
+                                    slideOutVertically(tween(120, easing = EaseOut)) { -it / 2 })
+                        }
+                    },
+                    label = "hwQueueRoll"
+                ) { q ->
+                    Text(
+                        q,
+                        color = hw.powerOn,
+                        fontSize = 27.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = MonoTabular
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+                Icon(Lucide.ChevronDown, contentDescription = "Змінити чергу", tint = hw.textSecondary, modifier = Modifier.size(22.dp))
+            }
+
+            HardwareSquareButton(
                 icon = if (notificationsOn) Lucide.Bell else Lucide.BellOff,
-                tint = if (notificationsOn) AccentIndigo else RevolutTextMuted,
+                tint = if (notificationsOn) hw.powerOn else hw.textMuted,
                 contentDescription = "Сповіщення",
+                isActive = notificationsOn,
                 onClick = onToggleNotifications
             )
             Spacer(Modifier.width(8.dp))
-            IconCircleButton(Lucide.Share2, RevolutTextSecondary, "Поділитися", onShare)
+            HardwareSquareButton(
+                icon = Lucide.Share2,
+                tint = hw.textPrimary,
+                contentDescription = "Поділитися",
+                onClick = onShare
+            )
         }
+
         Spacer(Modifier.height(8.dp))
 
-        val chipColor by animateColorAsState(
-            if (isCharging) PowerOn else RevolutTextSecondary,
-            tween(250, easing = EaseStandard),
-            label = "chargeChipColor"
+        // Hardware AC Mains Telemetry Strip
+        val sensorColor by animateColorAsState(
+            if (isCharging) hw.powerOn else hw.textSecondary,
+            tween(220),
+            label = "sensorColor"
         )
+        val sensorShape = RoundedCornerShape(10.dp)
         Row(
             Modifier
-                .clip(CircleShape)
-                .background(chipColor.copy(alpha = 0.10f))
-                .animateContentSize(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium))
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .clip(sensorShape)
+                .background(hw.recessedBg)
+                .border(1.dp, if (isCharging) hw.powerOn.copy(alpha = 0.35f) else hw.border, sensorShape)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             AnimatedIconSwap(isCharging) { charging ->
                 Icon(
                     if (charging) Lucide.PlugZap else Lucide.BatteryCharging,
                     contentDescription = null,
-                    tint = chipColor,
+                    tint = sensorColor,
                     modifier = Modifier.size(14.dp)
                 )
             }
             Spacer(Modifier.width(6.dp))
             Text(
-                if (isCharging) "Телефон заряджається — у мережі є струм" else "Телефон працює від батареї",
-                color = chipColor,
+                text = if (isCharging) "AC MAINS: Є СТРУМ НА ЗАРЯДЦІ" else "BAT MODE: РОБОТА ВІД БАТАРЕЇ",
+                color = sensorColor,
                 fontSize = 11.sp,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.Bold,
+                style = MonoTabular
             )
         }
     }
 }
 
 // ====================================================================
-// DAY SWITCHER (Shared-Element Sliding Pill Indicator, concentric 18 = 14 + 4)
+// HARDWARE DAY TOGGLE (48dp touch height + sliding physical switch)
 // ====================================================================
 @Composable
-private fun DaySwitcher(selected: Int, hasTomorrow: Boolean, onSelect: (Int) -> Unit) {
-    val outerShape = RoundedCornerShape(18.dp)
-    val innerShape = RoundedCornerShape(14.dp)
+private fun HardwareDayToggle(selected: Int, hasTomorrow: Boolean, onSelect: (Int) -> Unit) {
+    val hw = LocalHardwarePalette.current
+    val outerShape = RoundedCornerShape(14.dp)
+    val innerShape = RoundedCornerShape(10.dp)
     val reducedMotion = LocalReducedMotion.current
 
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
             .clip(outerShape)
-            .background(RevolutSecondary.copy(alpha = 0.72f))
-            .border(1.dp, RevolutCardBorder, outerShape)
+            .background(hw.recessedBg)
+            .border(1.dp, hw.border, outerShape)
             .padding(4.dp)
     ) {
         val tabWidth = maxWidth / 2
         val indicatorOffset by animateDpAsState(
             targetValue = if (selected == 0) 0.dp else tabWidth,
             animationSpec = if (reducedMotion) {
-                tween(120)
+                tween(100)
             } else {
-                spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+                spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
             },
-            label = "dayPillOffset"
+            label = "hwDayOffset"
         )
 
-        // Sliding Glass Pill
+        // Physical Switch Slider
         Box(
             Modifier
                 .offset(x = indicatorOffset)
                 .width(tabWidth)
-                .height(40.dp)
+                .height(42.dp)
                 .clip(innerShape)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(RevolutSurfaceHighlight, RevolutSurfaceHighlight.copy(alpha = 0.8f))
-                    )
-                )
-                .border(1.dp, Color.White.copy(alpha = 0.10f), innerShape)
+                .background(hw.secondaryBg)
+                .border(1.dp, hw.bevelTop, innerShape)
         )
 
         Row(Modifier.fillMaxWidth()) {
-            listOf("Сьогодні" to Lucide.Sun, "Завтра" to Lucide.Moon).forEachIndexed { i, (label, icon) ->
+            listOf("СЬОГОДНІ" to Lucide.Sun, "ЗАВТРА" to Lucide.Moon).forEachIndexed { i, (label, icon) ->
                 val isSel = selected == i
                 val fg by animateColorAsState(
-                    if (isSel) RevolutTextPrimary else RevolutTextSecondary,
-                    tween(150, easing = EaseOut),
-                    label = "segFg"
+                    if (isSel) hw.textPrimary else hw.textMuted,
+                    tween(140),
+                    label = "dayFg"
                 )
                 Row(
                     Modifier
                         .weight(1f)
-                        .height(40.dp)
+                        .height(42.dp)
                         .clip(innerShape)
-                        .pressableClick { onSelect(i) },
+                        .hardwareKeyClick { onSelect(i) },
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(label, color = fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Icon(icon, contentDescription = null, tint = if (isSel) hw.powerOn else fg, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text(label, color = fg, fontSize = 12.sp, fontWeight = FontWeight.Bold, style = MonoTabular)
                     if (i == 1 && hasTomorrow) {
                         Spacer(Modifier.width(6.dp))
-                        Box(Modifier.size(6.dp).clip(CircleShape).background(PowerOn))
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(hw.powerOn))
                     }
                 }
             }
@@ -873,183 +1054,195 @@ private fun DaySwitcher(selected: Int, hasTomorrow: Boolean, onSelect: (Int) -> 
 }
 
 // ====================================================================
-// HERO: 24-hour dial + breathing aura + live countdown
+// HERO INSTRUMENT DECK (B1: 48-LED Linear Matrix / B2: 48-Capsule Radar)
 // ====================================================================
 @Composable
-private fun HeroDialCard(
+private fun HardwareHeroDeck(
     slots: List<TimeSlot>,
     blocks: List<ScheduleBlock>,
     status: SlotStatus,
     currentBlock: ScheduleBlock?,
     nextBlock: ScheduleBlock?,
     nowMin: Int,
-    nowSec: Int,
     isToday: Boolean,
-    accent: Color
+    accent: Color,
+    isRadarMode: Boolean
 ) {
-    val meta = metaOf(status)
-    val reducedMotion = LocalReducedMotion.current
-    val haloBreath = if (reducedMotion) {
-        1f
-    } else {
-        val inf = rememberInfiniteTransition(label = "heroHalo")
-        val b by inf.animateFloat(
-            initialValue = 0.92f,
-            targetValue = 1.15f,
-            animationSpec = infiniteRepeatable(tween(2600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "breath"
-        )
-        b
-    }
+    val hw = LocalHardwarePalette.current
+    val meta = hw.metaOf(status)
 
-    GlassCard(glow = accent) {
+    HardwareModule(accentBorder = accent.copy(alpha = 0.45f)) {
+        // Instrument telemetry header
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (isToday) PulsingDot(accent) else Icon(Lucide.Calendar, null, tint = RevolutTextMuted, modifier = Modifier.size(16.dp))
+            if (isToday) LiveLedDot(accent) else Icon(Lucide.Calendar, null, tint = hw.textMuted, modifier = Modifier.size(15.dp))
             Spacer(Modifier.width(6.dp))
             Text(
-                if (isToday) "ЗАРАЗ" else "ГРАФІК НА ЗАВТРА",
-                color = RevolutTextMuted,
+                text = if (isToday) meta.code else "FORECAST // ЗАВТРА",
+                color = accent,
                 fontSize = 11.sp,
-                letterSpacing = 1.6.sp,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.Bold,
+                style = MonoTabular
             )
             Spacer(Modifier.weight(1f))
             if (currentBlock != null) {
-                Text(
-                    "${hm(currentBlock.startMin())} – ${hm(currentBlock.endMin())}",
-                    color = RevolutTextSecondary,
-                    fontSize = 12.sp,
-                    style = Tabular
-                )
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-
-        Box(
-            Modifier.fillMaxWidth().aspectRatio(1f).padding(horizontal = 8.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            ScheduleDial(
-                slots = slots,
-                nowMinutes = if (isToday) nowMin + nowSec / 60f else -1f,
-                haloScale = haloBreath,
-                modifier = Modifier.fillMaxSize()
-            )
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(contentAlignment = Alignment.Center) {
-                    // Breathing concentric aura
-                    Box(
-                        Modifier
-                            .size(56.dp)
-                            .graphicsLayer {
-                                scaleX = haloBreath
-                                scaleY = haloBreath
-                                alpha = 0.14f
-                            }
-                            .clip(CircleShape)
-                            .background(accent)
-                    )
-                    Box(
-                        Modifier.size(46.dp).clip(CircleShape).background(accent.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        AnimatedIconSwap(status) { st ->
-                            val m = metaOf(st)
-                            Icon(m.icon, contentDescription = null, tint = accent, modifier = Modifier.size(22.dp))
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                if (isToday) {
-                    AnimatedContent(
-                        targetState = meta.label,
-                        transitionSpec = {
-                            fadeIn(tween(220, easing = EaseStandard)) togetherWith fadeOut(tween(140, easing = EaseOut))
-                        },
-                        label = "statusLabel"
-                    ) { lbl ->
-                        Text(lbl, color = RevolutTextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    }
-                    if (currentBlock != null) {
-                        val remain = (currentBlock.endMin() * 60 - (nowMin * 60 + nowSec)).coerceAtLeast(0)
-                        Text(
-                            formatCountdown(remain),
-                            color = accent,
-                            fontSize = 32.sp,
-                            fontWeight = FontWeight.Bold,
-                            style = Tabular
-                        )
-                        Text(
-                            nextBlock?.let { "до ${actionWord(it.status)} о ${hm(it.startMin())}" } ?: "до кінця доби",
-                            color = RevolutTextSecondary,
-                            fontSize = 12.sp,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                } else {
-                    val firstOff = blocks.firstOrNull { it.status == SlotStatus.OFF }
-                    Text(
-                        if (firstOff != null) "Перше вимкнення" else "Без вимкнень",
-                        color = RevolutTextSecondary,
-                        fontSize = 13.sp
-                    )
-                    Text(
-                        firstOff?.let { hm(it.startMin()) } ?: "—",
-                        color = if (firstOff != null) PowerOff else PowerOn,
-                        fontSize = 32.sp,
-                        fontWeight = FontWeight.Bold,
-                        style = Tabular
-                    )
-                    val offCount = blocks.count { it.status == SlotStatus.OFF }
-                    Text("Вимкнень за добу: $offCount", color = RevolutTextSecondary, fontSize = 12.sp)
-                }
-            }
-        }
-
-        if (isToday && currentBlock != null) {
-            val total = (currentBlock.endMin() - currentBlock.startMin()) * 60f
-            val elapsed = ((nowMin * 60 + nowSec) - currentBlock.startMin() * 60).toFloat()
-            Spacer(Modifier.height(6.dp))
-            ProgressTrack(elapsed / total, accent)
-            Spacer(Modifier.height(6.dp))
-            Row {
-                Text(hm(currentBlock.startMin()), color = RevolutTextMuted, fontSize = 11.sp, style = Tabular)
-                Spacer(Modifier.weight(1f))
-                Text(
-                    "минуло ${formatDuration(((elapsed / 60).toInt()).coerceAtLeast(0))}",
-                    color = RevolutTextMuted,
-                    fontSize = 11.sp
-                )
-                Spacer(Modifier.weight(1f))
-                Text(hm(currentBlock.endMin()), color = RevolutTextMuted, fontSize = 11.sp, style = Tabular)
+                HardwareTag("${hm(currentBlock.startMin())}–${hm(currentBlock.endMin())}", accent)
             }
         }
 
         Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            LegendDot(PowerOn, "Світло")
-            LegendDot(PowerOff, "Вимкнення")
-            LegendDot(PowerSwitching, "Можливо")
+
+        if (!isRadarMode) {
+            // ============================================================
+            // B1 · TE-01 FIELD INSTRUMENT: Recessed Digital LCD + 48-LED Matrix
+            // ============================================================
+            val wellShape = RoundedCornerShape(14.dp)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(wellShape)
+                    .background(hw.recessedBg)
+                    .border(1.dp, hw.border, wellShape)
+                    .padding(14.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = if (isToday) meta.label.uppercase(Locale.ROOT) else "ОГЛЯД НА ЗАВТРА",
+                            color = hw.textSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            style = MonoTabular
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        if (isToday && currentBlock != null) {
+                            LiveCountdownText(endMinutes = currentBlock.endMin(), color = accent, fontSizeSp = 34)
+                            Text(
+                                text = nextBlock?.let { "ДО ${actionWord(it.status).uppercase(Locale.ROOT)} О ${hm(it.startMin())}" }
+                                    ?: "ДО КІНЦЯ ДОБИ БЕЗ ЗМІН",
+                                color = hw.textSecondary,
+                                fontSize = 11.sp,
+                                style = MonoTabular
+                            )
+                        } else {
+                            val firstOff = blocks.firstOrNull { it.status == SlotStatus.OFF }
+                            Text(
+                                text = firstOff?.let { "${hm(it.startMin())}–${hm(it.endMin())}" } ?: "БЕЗ ВИМКНЕНЬ",
+                                color = if (firstOff != null) hw.powerOff else hw.powerOn,
+                                fontSize = 28.sp,
+                                fontWeight = FontWeight.Bold,
+                                style = MonoTabular
+                            )
+                            Text(
+                                text = if (firstOff != null) "ПЕРШЕ ПЛАНОВЕ ВИМКНЕННЯ" else "СВІТЛО ЦІЛУ ДОБУ",
+                                color = hw.textSecondary,
+                                fontSize = 11.sp,
+                                style = MonoTabular
+                            )
+                        }
+                    }
+
+                    Box(
+                        Modifier
+                            .size(50.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(accent.copy(alpha = 0.14f))
+                            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AnimatedIconSwap(status) { st ->
+                            Icon(hw.metaOf(st).icon, contentDescription = null, tint = accent, modifier = Modifier.size(24.dp))
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                // 48-Segment Dual-Row Linear LED Matrix (Row 1: 00:00-12:00, Row 2: 12:00-24:00)
+                LinearLedMatrix48(
+                    slots = slots,
+                    nowMin = if (isToday) nowMin else -1
+                )
+            }
+        } else {
+            // ============================================================
+            // B2 · NTH-24 STEALTH CHRONO: 48-Capsule Radial Tactical Radar
+            // ============================================================
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1.06f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(hw.recessedBg)
+                    .border(1.dp, hw.border, RoundedCornerShape(14.dp))
+                    .padding(10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                TacticalRadar48(
+                    slots = slots,
+                    nowMin = if (isToday) nowMin else -1,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    AnimatedIconSwap(status) { st ->
+                        Icon(hw.metaOf(st).icon, contentDescription = null, tint = accent, modifier = Modifier.size(22.dp))
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if (isToday) meta.label else "Графік на завтра",
+                        color = hw.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (isToday && currentBlock != null) {
+                        LiveCountdownText(endMinutes = currentBlock.endMin(), color = accent, fontSizeSp = 28)
+                        Text(
+                            text = nextBlock?.let { "→ ${hm(it.startMin())} ${actionWord(it.status)}" } ?: "до 24:00",
+                            color = hw.textSecondary,
+                            fontSize = 11.sp,
+                            style = MonoTabular
+                        )
+                    } else {
+                        val firstOff = blocks.firstOrNull { it.status == SlotStatus.OFF }
+                        Text(
+                            text = firstOff?.let { hm(it.startMin()) } ?: "24/7 ON",
+                            color = if (firstOff != null) hw.powerOff else hw.powerOn,
+                            fontSize = 28.sp,
+                            fontWeight = FontWeight.Bold,
+                            style = MonoTabular
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Engraved Hardware Legend Strip
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            LedLegendItem(hw.powerOn, "СВІТЛО")
+            LedLegendItem(hw.powerOff, "ВИМКНЕННЯ")
+            LedLegendItem(hw.powerSwitching, "ПЕРЕМИКАННЯ")
         }
     }
 }
 
 @Composable
-private fun LegendDot(color: Color, label: String) {
+private fun LedLegendItem(color: Color, label: String) {
+    val hw = LocalHardwarePalette.current
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(8.dp).clip(CircleShape).background(color))
+        Box(Modifier.size(width = 10.dp, height = 5.dp).clip(RoundedCornerShape(2.dp)).background(color))
         Spacer(Modifier.width(5.dp))
-        Text(label, color = RevolutTextSecondary, fontSize = 11.sp)
+        Text(label, color = hw.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, style = MonoTabular)
     }
 }
 
+/**
+ * B1 Hero Matrix: 48 physical LED segments split into AM (00:00–12:00, 24 LEDs)
+ * and PM (12:00–24:00, 24 LEDs) with crosshair frame on the active slot.
+ */
 @Composable
-private fun ScheduleDial(
-    slots: List<TimeSlot>,
-    nowMinutes: Float,
-    haloScale: Float,
-    modifier: Modifier
-) {
+private fun LinearLedMatrix48(slots: List<TimeSlot>, nowMin: Int) {
+    val hw = LocalHardwarePalette.current
     val reducedMotion = LocalReducedMotion.current
     val reveal = remember { Animatable(if (reducedMotion) 1f else 0f) }
     LaunchedEffect(slots, reducedMotion) {
@@ -1057,65 +1250,192 @@ private fun ScheduleDial(
             reveal.snapTo(1f)
         } else {
             reveal.snapTo(0f)
-            reveal.animateTo(1f, tween(850, easing = EaseStandard))
+            reveal.animateTo(1f, tween(550, easing = EaseStandard))
         }
     }
+
+    val statusByIndex = remember(slots) {
+        val arr = Array(48) { SlotStatus.UNKNOWN }
+        for (s in slots) {
+            val idx = ((s.startHour * 60 + s.startMinute) / 30).coerceIn(0, 47)
+            arr[idx] = s.status
+        }
+        arr
+    }
+    val currentIdx = if (nowMin >= 0) (nowMin / 30).coerceIn(0, 47) else -1
+
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        // Row 1: 00:00 - 12:00
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("00:00", color = hw.textMuted, fontSize = 10.sp, style = MonoTabular)
+            Text("06:00", color = hw.textMuted, fontSize = 10.sp, style = MonoTabular)
+            Text("12:00", color = hw.textMuted, fontSize = 10.sp, style = MonoTabular)
+        }
+        LedStripRow(
+            statuses = statusByIndex,
+            startIndex = 0,
+            currentIdx = currentIdx,
+            revealProgress = reveal.value
+        )
+
+        Spacer(Modifier.height(2.dp))
+
+        // Row 2: 12:00 - 24:00
+        LedStripRow(
+            statuses = statusByIndex,
+            startIndex = 24,
+            currentIdx = currentIdx,
+            revealProgress = reveal.value
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("12:00", color = hw.textMuted, fontSize = 10.sp, style = MonoTabular)
+            Text("18:00", color = hw.textMuted, fontSize = 10.sp, style = MonoTabular)
+            Text("24:00", color = hw.textMuted, fontSize = 10.sp, style = MonoTabular)
+        }
+    }
+}
+
+@Composable
+private fun LedStripRow(
+    statuses: Array<SlotStatus>,
+    startIndex: Int,
+    currentIdx: Int,
+    revealProgress: Float
+) {
+    val hw = LocalHardwarePalette.current
+    Canvas(Modifier.fillMaxWidth().height(18.dp)) {
+        val count = 24
+        val gap = 2.5.dp.toPx()
+        val cellW = (size.width - gap * (count - 1)) / count
+        val cellH = size.height
+        val corner = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
+        val visibleLimit = (48 * revealProgress).toInt()
+
+        for (i in 0 until count) {
+            val globalIdx = startIndex + i
+            val x = i * (cellW + gap)
+            if (globalIdx > visibleLimit) {
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.05f),
+                    topLeft = Offset(x, 0f),
+                    size = Size(cellW, cellH),
+                    cornerRadius = corner
+                )
+                continue
+            }
+            val st = statuses[globalIdx]
+            val baseColor = hw.metaOf(st).color
+            val isPast = currentIdx >= 0 && globalIdx < currentIdx
+            val isCurrent = globalIdx == currentIdx
+
+            drawRoundRect(
+                color = baseColor.copy(alpha = if (isPast) 0.24f else 0.92f),
+                topLeft = Offset(x, 0f),
+                size = Size(cellW, cellH),
+                cornerRadius = corner
+            )
+
+            if (isCurrent) {
+                drawRoundRect(
+                    color = hw.textPrimary,
+                    topLeft = Offset(x - 1.5.dp.toPx(), -1.5.dp.toPx()),
+                    size = Size(cellW + 3.dp.toPx(), cellH + 3.dp.toPx()),
+                    cornerRadius = CornerRadius(3.5.dp.toPx(), 3.5.dp.toPx()),
+                    style = Stroke(width = 2.dp.toPx())
+                )
+            }
+        }
+    }
+}
+
+/**
+ * B2 Hero Radar: 48 discrete radial LED capsules arranged as a 24h tactical chronograph.
+ */
+@Composable
+private fun TacticalRadar48(
+    slots: List<TimeSlot>,
+    nowMin: Int,
+    modifier: Modifier
+) {
+    val hw = LocalHardwarePalette.current
+    val reducedMotion = LocalReducedMotion.current
+    val reveal = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    LaunchedEffect(slots, reducedMotion) {
+        if (reducedMotion) {
+            reveal.snapTo(1f)
+        } else {
+            reveal.snapTo(0f)
+            reveal.animateTo(1f, tween(650, easing = EaseStandard))
+        }
+    }
+
     val labelPaint = remember {
         android.graphics.Paint().apply {
-            color = android.graphics.Color.argb(130, 255, 255, 255)
+            color = android.graphics.Color.argb(145, 160, 170, 188)
             textAlign = android.graphics.Paint.Align.CENTER
+            typeface = android.graphics.Typeface.MONOSPACE
             isAntiAlias = true
         }
     }
-    val sorted = remember(slots) { slots.sortedBy { it.startMin() } }
+
+    val statusByIndex = remember(slots) {
+        val arr = Array(48) { SlotStatus.UNKNOWN }
+        for (s in slots) {
+            val idx = ((s.startHour * 60 + s.startMinute) / 30).coerceIn(0, 47)
+            arr[idx] = s.status
+        }
+        arr
+    }
+    val currentIdx = if (nowMin >= 0) (nowMin / 30).coerceIn(0, 47) else -1
 
     Canvas(modifier) {
-        val stroke = size.minDimension * 0.06f
-        val radius = size.minDimension / 2f - stroke
         val center = Offset(size.width / 2f, size.height / 2f)
-        val topLeft = Offset(center.x - radius, center.y - radius)
-        val arcSize = Size(radius * 2, radius * 2)
+        val outerR = size.minDimension / 2f - 6.dp.toPx()
+        val innerR = outerR - 14.dp.toPx()
+        val visibleCount = (48 * reveal.value).toInt()
 
-        drawCircle(Color.White.copy(alpha = 0.05f), radius, center, style = Stroke(stroke))
+        // Corner crosshair marks
+        val cLen = 8.dp.toPx()
+        val cCol = hw.border
+        drawLine(cCol, Offset(0f, 0f), Offset(cLen, 0f), 1.5f)
+        drawLine(cCol, Offset(0f, 0f), Offset(0f, cLen), 1.5f)
+        drawLine(cCol, Offset(size.width, 0f), Offset(size.width - cLen, 0f), 1.5f)
+        drawLine(cCol, Offset(size.width, 0f), Offset(size.width, cLen), 1.5f)
+        drawLine(cCol, Offset(0f, size.height), Offset(cLen, size.height), 1.5f)
+        drawLine(cCol, Offset(0f, size.height), Offset(0f, size.height - cLen), 1.5f)
+        drawLine(cCol, Offset(size.width, size.height), Offset(size.width - cLen, size.height), 1.5f)
+        drawLine(cCol, Offset(size.width, size.height), Offset(size.width, size.height - cLen), 1.5f)
 
-        val revealDeg = 360f * reveal.value
-        val slotSweep = 360f / 48f
-        for (s in sorted) {
-            val start = s.startMin() / 1440f * 360f
-            if (start > revealDeg) break
-            val past = nowMinutes >= 0 && (s.startMin() + 30) <= nowMinutes
-            val c = metaOf(s.status).color.copy(alpha = if (past) 0.25f else 1f)
-            drawArc(
-                color = c,
-                startAngle = start - 90f + 0.7f,
-                sweepAngle = slotSweep - 1.4f,
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = Stroke(stroke, cap = StrokeCap.Butt)
-            )
-        }
+        for (i in 0 until 48) {
+            val deg = i * (360.0 / 48.0) - 90.0 + 3.75
+            val rad = Math.toRadians(deg)
+            val cosA = cos(rad).toFloat()
+            val sinA = sin(rad).toFloat()
+            val isCurrent = i == currentIdx
+            val isPast = currentIdx >= 0 && i < currentIdx
+            val rStart = if (isCurrent) innerR - 4.dp.toPx() else innerR
+            val rEnd = if (isCurrent) outerR + 2.dp.toPx() else outerR
 
-        // Hour ticks
-        for (h in 0 until 24) {
-            val a = Math.toRadians(h / 24.0 * 360.0 - 90.0)
-            val major = h % 6 == 0
-            val outer = radius - stroke * 0.95f
-            val inner = outer - if (major) stroke * 0.55f else stroke * 0.25f
+            val col = if (i > visibleCount) {
+                Color.White.copy(alpha = 0.07f)
+            } else {
+                hw.metaOf(statusByIndex[i]).color.copy(alpha = if (isPast) 0.25f else 1f)
+            }
+
             drawLine(
-                color = Color.White.copy(alpha = if (major) 0.45f else 0.14f),
-                start = Offset(center.x + inner * cos(a).toFloat(), center.y + inner * sin(a).toFloat()),
-                end = Offset(center.x + outer * cos(a).toFloat(), center.y + outer * sin(a).toFloat()),
-                strokeWidth = if (major) 3f else 2f,
+                color = col,
+                start = Offset(center.x + rStart * cosA, center.y + rStart * sinA),
+                end = Offset(center.x + rEnd * cosA, center.y + rEnd * sinA),
+                strokeWidth = if (isCurrent) 4.2.dp.toPx() else 2.8.dp.toPx(),
                 cap = StrokeCap.Round
             )
         }
 
-        // Hour labels 00 / 06 / 12 / 18
-        labelPaint.textSize = stroke * 0.7f
+        // Cardinal 24h dial coordinates
+        labelPaint.textSize = 10.dp.toPx()
         for (h in listOf(0, 6, 12, 18)) {
             val a = Math.toRadians(h / 24.0 * 360.0 - 90.0)
-            val r = radius - stroke * 2.1f
+            val r = innerR - 12.dp.toPx()
             drawContext.canvas.nativeCanvas.drawText(
                 String.format(Locale.US, "%02d", h),
                 center.x + r * cos(a).toFloat(),
@@ -1123,23 +1443,20 @@ private fun ScheduleDial(
                 labelPaint
             )
         }
-
-        // Breathing "Now" orbital marker
-        if (nowMinutes >= 0) {
-            val a = Math.toRadians(nowMinutes / 1440.0 * 360.0 - 90.0)
-            val p = Offset(center.x + radius * cos(a).toFloat(), center.y + radius * sin(a).toFloat())
-            drawCircle(Color.White.copy(alpha = 0.22f), stroke * 1.05f * haloScale, p)
-            drawCircle(Color.White, stroke * 0.58f, p)
-            drawCircle(RevolutBlack, stroke * 0.24f, p)
-        }
     }
 }
 
 // ====================================================================
-// REFRESH BUTTON (Lucide refresh-cw + smooth settle spin + 0.96 press scale)
+// MECHANICAL 3D KEYCAP REFRESH BUTTON (Thumb-friendly >= 54dp height)
 // ====================================================================
 @Composable
-private fun RefreshBar(isLoading: Boolean, lastCheckTime: String, onRefresh: () -> Unit) {
+private fun MechanicalRefreshKey(
+    isLoading: Boolean,
+    lastCheckTime: String,
+    accent: Color,
+    onRefresh: () -> Unit
+) {
+    val hw = LocalHardwarePalette.current
     val reducedMotion = LocalReducedMotion.current
     val rotation = remember { Animatable(0f) }
 
@@ -1148,95 +1465,124 @@ private fun RefreshBar(isLoading: Boolean, lastCheckTime: String, onRefresh: () 
             while (true) {
                 rotation.animateTo(
                     targetValue = rotation.value + 360f,
-                    animationSpec = tween(durationMillis = 850, easing = LinearEasing)
+                    animationSpec = tween(durationMillis = 820, easing = LinearEasing)
                 )
             }
         } else {
-            // Smoothly finish the current turn instead of snapping mid-spin
             val rem = rotation.value % 360f
             if (rem > 1f && !reducedMotion) {
                 rotation.animateTo(
                     targetValue = rotation.value + (360f - rem),
-                    animationSpec = tween(durationMillis = 260, easing = EaseOut)
+                    animationSpec = tween(durationMillis = 240, easing = EaseOut)
                 )
             }
             rotation.snapTo(0f)
         }
     }
 
-    Row(
+    val shape = RoundedCornerShape(14.dp)
+    // Outer 3D keycap base lip + inner keycap face
+    Box(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(PrimaryGradient)
-            .pressableClick(enabled = !isLoading, onClick = onRefresh)
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .hardwareKeyClick(enabled = !isLoading, travelDp = 2.5.dp, onClick = onRefresh)
+            .clip(shape)
+            .background(if (hw.isStealthOled) accent.copy(alpha = 0.55f) else hw.ctaLip)
+            .padding(bottom = 3.dp)
     ) {
-        Icon(
-            Lucide.RefreshCw,
-            contentDescription = "Оновити графік",
-            tint = Color.White,
-            modifier = Modifier
-                .size(20.dp)
-                .graphicsLayer { rotationZ = rotation.value }
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            AnimatedContent(
-                targetState = isLoading,
-                transitionSpec = {
-                    fadeIn(tween(180, easing = EaseStandard)) togetherWith fadeOut(tween(120, easing = EaseOut))
-                },
-                label = "refreshLabel"
-            ) { loading ->
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 54.dp)
+                .clip(shape)
+                .background(hw.ctaBg)
+                .border(
+                    width = 1.dp,
+                    color = if (hw.isStealthOled) accent.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.45f),
+                    shape = shape
+                )
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(if (hw.isStealthOled) accent else hw.accentSignal)
+            )
+            Spacer(Modifier.width(10.dp))
+            Icon(
+                Lucide.RefreshCw,
+                contentDescription = "Оновити графік",
+                tint = hw.ctaFg,
+                modifier = Modifier
+                    .size(19.dp)
+                    .graphicsLayer { rotationZ = rotation.value }
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
                 Text(
-                    if (loading) "Оновлюємо графік…" else "Оновити графік",
-                    color = Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold
+                    text = if (isLoading) "СИНХРОНІЗАЦІЯ ДАНИХ…" else "ОНОВИТИ ГРАФІК",
+                    color = hw.ctaFg,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = MonoTabular
+                )
+                Text(
+                    text = "Оновлено: $lastCheckTime",
+                    color = hw.ctaFg.copy(alpha = 0.68f),
+                    fontSize = 11.sp
                 )
             }
-            Text("Останнє оновлення: $lastCheckTime", color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp)
+            Icon(
+                Lucide.ChevronRight,
+                contentDescription = null,
+                tint = hw.ctaFg.copy(alpha = 0.7f),
+                modifier = Modifier.size(18.dp)
+            )
         }
-        Icon(Lucide.ChevronRight, contentDescription = null, tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(18.dp))
     }
 }
 
 // ====================================================================
-// STATS: "Зі світлом" / "Без світла" (Lucide lightbulb / lightbulb-off + animated numbers)
+// STATS ROW: "Зі світлом" / "Без світла" (Lucide Lightbulb / LightbulbOff)
 // ====================================================================
 @Composable
-private fun StatsRow(stats: ScheduleStats?) {
+private fun HardwareStatsRow(stats: ScheduleStats?) {
+    val hw = LocalHardwarePalette.current
     val on = stats?.hoursOn ?: 0.0
     val off = stats?.hoursOff ?: 0.0
     val sw = stats?.hoursSwitching ?: 0.0
     val total = (on + off + sw).takeIf { it > 0 } ?: 24.0
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            StatTile(Modifier.weight(1f), Lucide.Lightbulb, "Зі світлом", on, (on / total).toFloat(), PowerOn)
-            StatTile(Modifier.weight(1f), Lucide.LightbulbOff, "Без світла", off, (off / total).toFloat(), PowerOff)
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            HardwareStatTile(Modifier.weight(1f), Lucide.Lightbulb, "Зі світлом", on, (on / total).toFloat(), hw.powerOn)
+            HardwareStatTile(Modifier.weight(1f), Lucide.LightbulbOff, "Без світла", off, (off / total).toFloat(), hw.powerOff)
         }
         AnimatedVisibility(
             visible = sw > 0,
-            enter = fadeIn(tween(220, easing = EaseStandard)) + expandVertically(tween(240, easing = EaseStandard)),
-            exit = fadeOut(tween(140, easing = EaseOut)) + shrinkVertically(tween(140, easing = EaseOut))
+            enter = fadeIn(tween(200)) + expandVertically(tween(220)),
+            exit = fadeOut(tween(130)) + shrinkVertically(tween(130))
         ) {
+            val shape = RoundedCornerShape(12.dp)
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(PowerSwitching.copy(alpha = 0.08f))
+                    .clip(shape)
+                    .background(hw.powerSwitching.copy(alpha = 0.10f))
+                    .border(1.dp, hw.powerSwitching.copy(alpha = 0.30f), shape)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Lucide.Zap, contentDescription = null, tint = PowerSwitching, modifier = Modifier.size(16.dp))
+                Icon(Lucide.Zap, contentDescription = null, tint = hw.powerSwitching, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(
                     "Можливі перемикання: ${formatHours(sw)} год",
-                    color = PowerSwitching,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium
+                    color = hw.powerSwitching,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    style = MonoTabular
                 )
             }
         }
@@ -1244,92 +1590,133 @@ private fun StatsRow(stats: ScheduleStats?) {
 }
 
 @Composable
-private fun StatTile(modifier: Modifier, icon: ImageVector, label: String, hours: Double, share: Float, color: Color) {
+private fun HardwareStatTile(
+    modifier: Modifier,
+    icon: ImageVector,
+    label: String,
+    hours: Double,
+    share: Float,
+    color: Color
+) {
+    val hw = LocalHardwarePalette.current
     val reducedMotion = LocalReducedMotion.current
     val animatedHours by animateFloatAsState(
         targetValue = hours.toFloat(),
-        animationSpec = if (reducedMotion) tween(0) else tween(520, easing = EaseStandard),
-        label = "statHours"
+        animationSpec = if (reducedMotion) tween(0) else tween(480, easing = EaseStandard),
+        label = "hwStatH"
     )
     val animatedPct by animateIntAsState(
         targetValue = (share * 100).toInt(),
-        animationSpec = if (reducedMotion) tween(0) else tween(520, easing = EaseStandard),
-        label = "statPct"
+        animationSpec = if (reducedMotion) tween(0) else tween(480, easing = EaseStandard),
+        label = "hwStatP"
     )
-    // Round animatedHours to nearest 0.5 step once settled, or smooth 1-decimal display
-    val displayHours = (kotlin.math.round(animatedHours * 2f) / 2.0)
+    val displayHours = round(animatedHours * 2f) / 2.0
 
-    GlassCard(modifier = modifier, glow = color, contentPadding = 16.dp) {
+    HardwareModule(modifier = modifier, contentPadding = 14.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconBadge(icon, color, 34.dp)
+            HardwareIconWell(icon, color, 34.dp)
             Spacer(Modifier.weight(1f))
-            Text("$animatedPct%", color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold, style = Tabular)
-        }
-        Spacer(Modifier.height(12.dp))
-        Text(label, color = RevolutTextSecondary, fontSize = 12.sp)
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(formatHours(displayHours), color = RevolutTextPrimary, fontSize = 28.sp, fontWeight = FontWeight.Bold, style = Tabular)
-            Spacer(Modifier.width(4.dp))
-            Text("год", color = RevolutTextSecondary, fontSize = 13.sp, modifier = Modifier.padding(bottom = 5.dp))
+            HardwareTag("$animatedPct%", color)
         }
         Spacer(Modifier.height(10.dp))
-        ProgressTrack(share, color, 5.dp)
+        Text(label, color = hw.textSecondary, fontSize = 12.sp)
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(
+                formatHours(displayHours),
+                color = color,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
+                style = MonoTabular
+            )
+            Spacer(Modifier.width(4.dp))
+            Text("ГОД", color = hw.textMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, style = MonoTabular, modifier = Modifier.padding(bottom = 5.dp))
+        }
+        Spacer(Modifier.height(10.dp))
+        SegmentedBarMeter(progress = share, color = color)
+    }
+}
+
+@Composable
+private fun SegmentedBarMeter(progress: Float, color: Color) {
+    val hw = LocalHardwarePalette.current
+    val anim by animateFloatAsState(progress.coerceIn(0f, 1f), tween(450, easing = EaseStandard), label = "segMeter")
+    Canvas(Modifier.fillMaxWidth().height(6.dp)) {
+        val segs = 12
+        val gap = 2.dp.toPx()
+        val w = (size.width - gap * (segs - 1)) / segs
+        val lit = (segs * anim).toInt()
+        for (i in 0 until segs) {
+            drawRoundRect(
+                color = if (i < lit) color else hw.recessedBg,
+                topLeft = Offset(i * (w + gap), 0f),
+                size = Size(w, size.height),
+                cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+            )
+        }
     }
 }
 
 // ====================================================================
-// SMART PLANNER — spring content morphing & tactile chips
+// SMART APPLIANCE PLANNER (44dp+ hardware selector keys)
 // ====================================================================
 @Composable
-private fun PlannerCard(blocks: List<ScheduleBlock>, refMin: Int, hours: Int, onHours: (Int) -> Unit) {
+private fun HardwarePlannerDeck(
+    blocks: List<ScheduleBlock>,
+    refMin: Int,
+    hours: Int,
+    onHours: (Int) -> Unit
+) {
+    val hw = LocalHardwarePalette.current
     val reducedMotion = LocalReducedMotion.current
 
-    GlassCard(
+    HardwareModule(
         modifier = Modifier.animateContentSize(
-            animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
         )
     ) {
-        CardHeader(
+        ModuleHeader(
             icon = Lucide.WashingMachine,
-            color = AccentIndigo,
+            color = hw.powerOn,
+            code = "LOAD PLANNER // ТАЙМЕР ПРИЛАДІВ",
             title = "Розумний планувальник",
-            subtitle = "Коли запустити пральку, бойлер чи зарядити павербанк"
+            subtitle = "Вікна безперервного живлення для пральки, бойлера чи зарядки"
         )
-        Spacer(Modifier.height(14.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Spacer(Modifier.height(12.dp))
+
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (h in 1..4) {
                 val sel = h == hours
-                val bg by animateColorAsState(if (sel) AccentIndigo else RevolutSecondary, tween(180, easing = EaseOut), label = "chipBg")
-                val fg by animateColorAsState(if (sel) Color.White else RevolutTextSecondary, tween(180, easing = EaseOut), label = "chipFg")
-                Row(
+                val shape = RoundedCornerShape(10.dp)
+                Box(
                     Modifier
-                        .clip(CircleShape)
-                        .background(bg)
-                        .border(1.dp, if (sel) Color.White.copy(alpha = 0.22f) else RevolutCardBorder, CircleShape)
-                        .pressableClick { onHours(h) }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .weight(1f)
+                        .height(44.dp)
+                        .clip(shape)
+                        .background(if (sel) hw.powerOn.copy(alpha = 0.18f) else hw.recessedBg)
+                        .border(1.dp, if (sel) hw.powerOn else hw.border, shape)
+                        .hardwareKeyClick { onHours(h) },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(Lucide.Hourglass, null, tint = fg, modifier = Modifier.size(13.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("$h год", color = fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "${h}Г",
+                        color = if (sel) hw.powerOn else hw.textSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = MonoTabular
+                    )
                 }
             }
         }
-        Spacer(Modifier.height(14.dp))
+
+        Spacer(Modifier.height(12.dp))
 
         AnimatedContent(
             targetState = hours,
             transitionSpec = {
-                if (reducedMotion) {
-                    fadeIn(tween(120)) togetherWith fadeOut(tween(90))
-                } else {
-                    (fadeIn(tween(220, easing = EaseStandard)) +
-                        scaleIn(initialScale = 0.98f, animationSpec = tween(220, easing = EaseStandard))) togetherWith
-                        fadeOut(tween(130, easing = EaseOut))
-                }
+                if (reducedMotion) fadeIn(tween(100)) togetherWith fadeOut(tween(80))
+                else fadeIn(tween(200, easing = EaseStandard)) togetherWith fadeOut(tween(120, easing = EaseOut))
             },
-            label = "plannerWindows"
+            label = "hwPlannerSwap"
         ) { targetHours ->
             val need = targetHours * 60
             val windows = blocks.filter { it.status == SlotStatus.ON }.mapNotNull { b ->
@@ -1340,35 +1727,50 @@ private fun PlannerCard(blocks: List<ScheduleBlock>, refMin: Int, hours: Int, on
             val best = windows.maxOfOrNull { it.third }
 
             if (windows.isEmpty()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Lucide.Info, null, tint = RevolutTextMuted, modifier = Modifier.size(16.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(hw.recessedBg)
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Lucide.Info, null, tint = hw.textMuted, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        "Немає вікон зі світлом від $targetHours год до кінця доби",
-                        color = RevolutTextSecondary,
-                        fontSize = 13.sp
+                        "Вікон зі світлом від $targetHours год до кінця доби немає",
+                        color = hw.textSecondary,
+                        fontSize = 12.sp
                     )
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     windows.take(4).forEach { (s, e, d) ->
                         val isNow = refMin >= 0 && refMin in s until e
+                        val rowShape = RoundedCornerShape(12.dp)
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(PowerOn.copy(alpha = if (isNow) 0.12f else 0.05f))
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                .clip(rowShape)
+                                .background(hw.recessedBg)
+                                .border(1.dp, if (isNow) hw.powerOn.copy(alpha = 0.5f) else hw.border, rowShape)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(Modifier.width(3.dp).height(30.dp).clip(CircleShape).background(PowerOn))
-                            Spacer(Modifier.width(12.dp))
+                            Box(Modifier.width(3.dp).height(28.dp).clip(CircleShape).background(hw.powerOn))
+                            Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
-                                Text("${hm(s)} – ${hm(e)}", color = RevolutTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, style = Tabular)
-                                Text("вікно ${formatDuration(d)}", color = RevolutTextSecondary, fontSize = 12.sp)
+                                Text(
+                                    "${hm(s)} – ${hm(e)}",
+                                    color = hw.textPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    style = MonoTabular
+                                )
+                                Text("тривалість ${formatDuration(d)}", color = hw.textSecondary, fontSize = 11.sp)
                             }
-                            if (isNow) Pill("ЗАРАЗ", PowerOn)
-                            else if (d == best) Pill("НАЙДОВШЕ", AccentIndigo)
+                            if (isNow) HardwareTag("ЗАРАЗ", hw.powerOn)
+                            else if (d == best) HardwareTag("МАКС", hw.powerSwitching)
                         }
                     }
                 }
@@ -1378,37 +1780,44 @@ private fun PlannerCard(blocks: List<ScheduleBlock>, refMin: Int, hours: Int, on
 }
 
 // ====================================================================
-// TIMELINE
+// TIMELINE LOG DECK
 // ====================================================================
 @Composable
-private fun TimelineCard(blocks: List<ScheduleBlock>, refMin: Int, showPast: Boolean, onTogglePast: () -> Unit) {
+private fun HardwareTimelineDeck(
+    blocks: List<ScheduleBlock>,
+    refMin: Int,
+    showPast: Boolean,
+    onTogglePast: () -> Unit
+) {
+    val hw = LocalHardwarePalette.current
     val (past, upcoming) = if (refMin >= 0) blocks.partition { it.endMin() <= refMin }
     else Pair(emptyList<ScheduleBlock>(), blocks)
 
-    GlassCard {
-        CardHeader(
+    HardwareModule {
+        ModuleHeader(
             icon = Lucide.Clock,
-            color = AccentCyan,
-            title = "Розклад інтервалів",
-            subtitle = "${blocks.size} інтервалів за добу",
+            color = hw.textPrimary,
+            code = "LOG // ІНТЕРВАЛИ ДОБИ",
+            title = "Розклад фаз",
+            subtitle = "Усього інтервалів: ${blocks.size}",
             trailing = {
                 if (past.isNotEmpty()) {
-                    AnimatedContent(
-                        targetState = showPast,
-                        transitionSpec = {
-                            fadeIn(tween(160, easing = EaseStandard)) togetherWith fadeOut(tween(110, easing = EaseOut))
-                        },
-                        label = "pastToggleText"
-                    ) { expanded ->
+                    Box(
+                        Modifier
+                            .heightIn(min = 44.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(hw.recessedBg)
+                            .border(1.dp, hw.border, RoundedCornerShape(10.dp))
+                            .hardwareKeyClick(onClick = onTogglePast)
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Text(
-                            if (expanded) "Сховати" else "Минулі · ${past.size}",
-                            color = AccentCyan,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .pressableClick(onClick = onTogglePast)
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                            if (showPast) "СХОВАТИ" else "МИНУЛІ · ${past.size}",
+                            color = hw.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            style = MonoTabular
                         )
                     }
                 }
@@ -1417,91 +1826,104 @@ private fun TimelineCard(blocks: List<ScheduleBlock>, refMin: Int, showPast: Boo
         Spacer(Modifier.height(10.dp))
         AnimatedVisibility(
             visible = showPast,
-            enter = expandVertically(tween(260, easing = EaseStandard)) + fadeIn(tween(220, easing = EaseStandard)),
-            exit = shrinkVertically(tween(160, easing = EaseOut)) + fadeOut(tween(130, easing = EaseOut))
+            enter = expandVertically(tween(240, easing = EaseStandard)) + fadeIn(tween(200)),
+            exit = shrinkVertically(tween(150, easing = EaseOut)) + fadeOut(tween(120))
         ) {
             Column {
-                past.forEach { TimelineRow(it, isCurrent = false, isPast = true, isLast = false) }
+                past.forEach { HardwareTimelineRow(it, isCurrent = false, isPast = true, isLast = false) }
             }
         }
         upcoming.forEachIndexed { i, b ->
             val isCurrent = refMin >= 0 && refMin >= b.startMin() && refMin < b.endMin()
-            TimelineRow(b, isCurrent = isCurrent, isPast = false, isLast = i == upcoming.lastIndex)
+            HardwareTimelineRow(b, isCurrent = isCurrent, isPast = false, isLast = i == upcoming.lastIndex)
         }
     }
 }
 
 @Composable
-private fun TimelineRow(block: ScheduleBlock, isCurrent: Boolean, isPast: Boolean, isLast: Boolean) {
-    val meta = metaOf(block.status)
+private fun HardwareTimelineRow(block: ScheduleBlock, isCurrent: Boolean, isPast: Boolean, isLast: Boolean) {
+    val hw = LocalHardwarePalette.current
+    val meta = hw.metaOf(block.status)
     val color = meta.color
-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).alpha(if (isPast) 0.45f else 1f)) {
-        Column(Modifier.width(24.dp).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Spacer(Modifier.height(20.dp))
+    val rowShape = RoundedCornerShape(12.dp)
+
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).alpha(if (isPast) 0.42f else 1f)) {
+        Column(Modifier.width(22.dp).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Spacer(Modifier.height(18.dp))
             Box(
                 Modifier
-                    .size(if (isCurrent) 12.dp else 9.dp)
-                    .clip(CircleShape)
+                    .size(if (isCurrent) 10.dp else 7.dp)
+                    .clip(RoundedCornerShape(2.dp))
                     .background(color)
             )
             if (!isLast) {
-                Box(Modifier.width(2.dp).weight(1f).background(color.copy(alpha = 0.22f)))
+                Box(Modifier.width(1.5.dp).weight(1f).background(hw.border))
             }
         }
         Row(
             Modifier
                 .weight(1f)
                 .padding(vertical = 3.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(if (isCurrent) color.copy(alpha = 0.10f) else Color.Transparent)
+                .clip(rowShape)
+                .background(if (isCurrent) hw.recessedBg else Color.Transparent)
+                .then(
+                    if (isCurrent) Modifier.border(1.dp, color.copy(alpha = 0.45f), rowShape) else Modifier
+                )
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(meta.icon, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
+            Icon(meta.icon, contentDescription = null, tint = color, modifier = Modifier.size(17.dp))
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     "${hm(block.startMin())} – ${hm(block.endMin())}",
-                    color = RevolutTextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
-                    style = Tabular
+                    color = hw.textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = MonoTabular
                 )
-                Text(meta.label, color = RevolutTextSecondary, fontSize = 12.sp)
+                Text(meta.label, color = hw.textSecondary, fontSize = 12.sp)
             }
             if (isCurrent) {
-                Pill("ЗАРАЗ", color)
+                HardwareTag("LIVE", color)
                 Spacer(Modifier.width(8.dp))
             }
-            Text(formatDuration(block.durationMinutes), color = RevolutTextSecondary, fontSize = 12.sp)
+            Text(
+                formatDuration(block.durationMinutes),
+                color = hw.textMuted,
+                fontSize = 11.sp,
+                style = MonoTabular
+            )
         }
     }
 }
 
 // ====================================================================
-// ALL QUEUES RIGHT NOW (tactile tiles + animated selection state)
+// 12-QUEUE HARDWARE SWITCHBOARD (Instant 0ms switching)
 // ====================================================================
 @Composable
-private fun AllQueuesCard(
+private fun HardwareQueueSwitchboard(
     allQueues: Map<String, DailySchedule?>,
     selected: String,
     nowMin: Int,
     onSelect: (String) -> Unit
 ) {
-    GlassCard {
-        CardHeader(
+    val hw = LocalHardwarePalette.current
+    HardwareModule {
+        ModuleHeader(
             icon = Lucide.LayoutGrid,
-            color = PowerOn,
-            title = "Усі черги зараз",
-            subtitle = "Де є світло у рідних, друзів чи на роботі"
+            color = hw.powerOn,
+            code = "MATRIX 12Q // ПОЛТАВСЬКА ОБЛ.",
+            title = "Комутатор усіх черг",
+            subtitle = "Стан мережі зараз по всіх 12 підчергах — торкніться для вибору"
         )
-        Spacer(Modifier.height(14.dp))
-        QueueGrid(allQueues, selected, nowMin, onSelect)
+        Spacer(Modifier.height(12.dp))
+        HardwareQueueGrid(allQueues, selected, nowMin, onSelect)
     }
 }
 
 @Composable
-private fun QueueGrid(
+private fun HardwareQueueGrid(
     allQueues: Map<String, DailySchedule?>,
     selected: String,
     nowMin: Int,
@@ -1511,7 +1933,7 @@ private fun QueueGrid(
         ScheduleRepository.ALL_POLTAVA_QUEUES.chunked(3).forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { q ->
-                    QueueTile(Modifier.weight(1f), q, allQueues[q], q == selected, nowMin) { onSelect(q) }
+                    QueueSwitchKey(Modifier.weight(1f), q, allQueues[q], q == selected, nowMin) { onSelect(q) }
                 }
             }
         }
@@ -1519,7 +1941,7 @@ private fun QueueGrid(
 }
 
 @Composable
-private fun QueueTile(
+private fun QueueSwitchKey(
     modifier: Modifier,
     queue: String,
     schedule: DailySchedule?,
@@ -1527,87 +1949,110 @@ private fun QueueTile(
     nowMin: Int,
     onClick: () -> Unit
 ) {
+    val hw = LocalHardwarePalette.current
     val blocks = remember(schedule) { groupSlotsIntoBlocks(schedule?.slots ?: emptyList()) }
-    val cb = currentBlockOf(blocks, nowMin)
+    val cb = remember(blocks, nowMin) { currentBlockOf(blocks, nowMin) }
     val status = cb?.status ?: SlotStatus.UNKNOWN
-    val color by animateColorAsState(metaOf(status).color, tween(280, easing = EaseStandard), label = "qColor")
-    val bgAlpha by animateFloatAsState(if (isSelected) 0.19f else 0.07f, tween(180, easing = EaseOut), label = "qAlpha")
-    val borderColor by animateColorAsState(if (isSelected) color else RevolutCardBorder, tween(180, easing = EaseOut), label = "qBorder")
-    val shape = RoundedCornerShape(18.dp)
+    val color = hw.metaOf(status).color
+    val shape = RoundedCornerShape(12.dp)
     val shortLabel = when (status) {
-        SlotStatus.ON -> "Світло є"
-        SlotStatus.OFF -> "Немає"
-        SlotStatus.SWITCHING -> "Можливо"
-        SlotStatus.UNKNOWN -> "Немає даних"
+        SlotStatus.ON -> "СВІТЛО"
+        SlotStatus.OFF -> "ВИМКН."
+        SlotStatus.SWITCHING -> "ПЕРЕМИК."
+        SlotStatus.UNKNOWN -> "—"
     }
+
     Column(
         modifier
+            .heightIn(min = 68.dp)
             .clip(shape)
-            .background(color.copy(alpha = bgAlpha))
-            .border(if (isSelected) 1.5.dp else 1.dp, borderColor, shape)
-            .pressableClick(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .background(if (isSelected) color.copy(alpha = 0.14f) else hw.recessedBg)
+            .border(
+                width = if (isSelected) 1.5.dp else 1.dp,
+                color = if (isSelected) color else hw.border,
+                shape = shape
+            )
+            .hardwareKeyClick(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 9.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(queue, color = RevolutTextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold, style = Tabular)
+            Text(
+                queue,
+                color = hw.textPrimary,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                style = MonoTabular
+            )
             Spacer(Modifier.weight(1f))
-            AnimatedIconSwap(isSelected) { sel ->
-                if (sel) {
-                    Icon(Lucide.Check, contentDescription = "Обрано", tint = color, modifier = Modifier.size(14.dp))
-                } else {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(color))
-                }
+            if (isSelected) {
+                Icon(Lucide.Check, contentDescription = "Обрано", tint = color, modifier = Modifier.size(14.dp))
+            } else {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(color))
             }
         }
         Spacer(Modifier.height(4.dp))
-        Text(shortLabel, color = color, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            shortLabel,
+            color = color,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            style = MonoTabular,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
         Text(
             if (cb != null) "до ${hm(cb.endMin())}" else "—",
-            color = RevolutTextMuted,
+            color = hw.textMuted,
             fontSize = 11.sp,
-            style = Tabular
+            style = MonoTabular
         )
     }
 }
 
 // ====================================================================
-// BANNERS & EMPTY STATES
+// HARDWARE BANNERS & EMPTY TOMORROW DECK (48dp close/retry hit areas)
 // ====================================================================
 @Composable
-private fun ErrorBanner(hasCache: Boolean, onRetry: () -> Unit) {
-    val shape = RoundedCornerShape(20.dp)
+private fun HardwareErrorBanner(hasCache: Boolean, onRetry: () -> Unit) {
+    val hw = LocalHardwarePalette.current
+    val shape = RoundedCornerShape(14.dp)
     Row(
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(PowerSwitching.copy(alpha = 0.08f))
-            .border(1.dp, PowerSwitching.copy(alpha = 0.25f), shape)
-            .padding(14.dp),
+            .background(hw.panelBg)
+            .border(1.dp, hw.powerSwitching.copy(alpha = 0.45f), shape)
+            .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconBadge(Lucide.CloudOff, PowerSwitching)
-        Spacer(Modifier.width(12.dp))
+        HardwareIconWell(Lucide.CloudOff, hw.powerSwitching)
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            Text("Немає зв'язку з сайтом обленерго", color = RevolutTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text("ОФЛАЙН // НЕМАЄ ЗВ'ЯЗКУ З ПОЕ", color = hw.powerSwitching, fontSize = 11.sp, fontWeight = FontWeight.Bold, style = MonoTabular)
             Text(
-                if (hasCache) "Показуємо збережений графік. Вимкніть VPN, якщо він увімкнений." else "Перевірте інтернет або вимкніть VPN",
-                color = RevolutTextSecondary,
+                if (hasCache) "Показано збережений кеш. Вимкніть VPN для оновлення." else "Перевірте інтернет або вимкніть VPN",
+                color = hw.textSecondary,
                 fontSize = 12.sp
             )
         }
-        Spacer(Modifier.width(8.dp))
-        Text(
-            "Повторити",
-            color = PowerSwitching,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.clip(RoundedCornerShape(10.dp)).pressableClick(onClick = onRetry).padding(8.dp)
-        )
+        Spacer(Modifier.width(6.dp))
+        Box(
+            Modifier
+                .heightIn(min = 44.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(hw.powerSwitching.copy(alpha = 0.14f))
+                .hardwareKeyClick(onClick = onRetry)
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text("ПОВТОР", color = hw.powerSwitching, fontSize = 11.sp, fontWeight = FontWeight.Bold, style = MonoTabular)
+        }
     }
 }
 
 @Composable
-private fun EmergencyBanner(events: List<EmergencyEvent>, onDismiss: () -> Unit) {
+private fun HardwareEmergencyBanner(events: List<EmergencyEvent>, onDismiss: () -> Unit) {
+    val hw = LocalHardwarePalette.current
     val ev = events.first()
     val label = if (ev.typeId == 2) "СГАВ" else "ГАВ"
     val details = buildString {
@@ -1618,82 +2063,90 @@ private fun EmergencyBanner(events: List<EmergencyEvent>, onDismiss: () -> Unit)
         if (ev.reasonName.isNotBlank()) append(". ${ev.reasonName}")
         if (ev.note.isNotBlank()) append(". ${ev.note}")
     }
-    val shape = RoundedCornerShape(22.dp)
+    val shape = RoundedCornerShape(14.dp)
     Row(
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(Brush.horizontalGradient(listOf(PowerOff.copy(alpha = 0.22f), PowerOff.copy(alpha = 0.06f))))
-            .border(1.dp, PowerOff.copy(alpha = 0.4f), shape)
-            .padding(14.dp),
+            .background(hw.powerOff.copy(alpha = 0.14f))
+            .border(1.dp, hw.powerOff.copy(alpha = 0.6f), shape)
+            .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 6.dp),
         verticalAlignment = Alignment.Top
     ) {
-        IconBadge(Lucide.TriangleAlert, PowerOff)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text("$label — аварійне відключення", color = PowerOff, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        HardwareIconWell(Lucide.TriangleAlert, hw.powerOff)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f).padding(top = 2.dp)) {
+            Text("ALERT // $label АВАРІЙНЕ ВИМКНЕННЯ", color = hw.powerOff, fontSize = 13.sp, fontWeight = FontWeight.Bold, style = MonoTabular)
             Spacer(Modifier.height(2.dp))
-            Text(details, color = RevolutTextPrimary, fontSize = 12.sp, lineHeight = 16.sp)
-            Text("Графік черг тимчасово може не діяти", color = RevolutTextSecondary, fontSize = 11.sp)
+            Text(details, color = hw.textPrimary, fontSize = 12.sp, lineHeight = 16.sp)
         }
-        Icon(
-            Lucide.X,
-            contentDescription = "Закрити",
-            tint = RevolutTextSecondary,
-            modifier = Modifier.size(28.dp).clip(CircleShape).pressableClick(onClick = onDismiss).padding(6.dp)
-        )
+        // Full 48dp accessible hit area for dismiss button
+        Box(
+            Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .hardwareKeyClick(onClick = onDismiss),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Lucide.X, contentDescription = "Закрити", tint = hw.textSecondary, modifier = Modifier.size(18.dp))
+        }
     }
 }
 
 @Composable
-private fun EmptyTomorrowCard(isLoading: Boolean, onRefresh: () -> Unit) {
-    val reducedMotion = LocalReducedMotion.current
-    val bobOffset = if (reducedMotion) {
-        0f
-    } else {
-        val inf = rememberInfiniteTransition(label = "hourglassBob")
-        val y by inf.animateFloat(
-            initialValue = -3f,
-            targetValue = 3f,
-            animationSpec = infiniteRepeatable(tween(2000, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "bob"
-        )
-        y
-    }
-
-    GlassCard(glow = AccentIndigo) {
-        Column(Modifier.fillMaxWidth().padding(vertical = 18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(
-                Modifier
-                    .size(64.dp)
-                    .graphicsLayer { translationY = bobOffset }
-                    .clip(CircleShape)
-                    .background(AccentIndigo.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Lucide.Hourglass, contentDescription = null, tint = AccentIndigo, modifier = Modifier.size(28.dp))
-            }
-            Spacer(Modifier.height(14.dp))
-            Text("Графік на завтра ще не опубліковано", color = RevolutTextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(6.dp))
+private fun HardwareEmptyTomorrowDeck(isLoading: Boolean, onRefresh: () -> Unit) {
+    val hw = LocalHardwarePalette.current
+    HardwareModule {
+        Column(
+            Modifier.fillMaxWidth().padding(vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            HardwareIconWell(Lucide.Hourglass, hw.powerSwitching, 52.dp)
+            Spacer(Modifier.height(12.dp))
             Text(
-                "Обленерго зазвичай публікує його ввечері. Застосунок перевіряє автоматично кожні 3 хвилини.",
-                color = RevolutTextSecondary,
-                fontSize = 13.sp,
+                "STANDBY // ОЧІКУВАННЯ ДАНИХ",
+                color = hw.powerSwitching,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                style = MonoTabular
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Графік на завтра ще не опубліковано",
+                color = hw.textPrimary,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center
             )
-            Spacer(Modifier.height(16.dp))
-            Row(
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Обленерго публікує розклад увечері. Автоперевірка кожні 3 хвилини.",
+                color = hw.textSecondary,
+                fontSize = 12.sp,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(14.dp))
+            Box(
                 Modifier
-                    .clip(CircleShape)
-                    .background(PrimaryGradient)
-                    .pressableClick(enabled = !isLoading, onClick = onRefresh)
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(hw.secondaryBg)
+                    .border(1.dp, hw.border, RoundedCornerShape(12.dp))
+                    .hardwareKeyClick(enabled = !isLoading, onClick = onRefresh)
+                    .padding(horizontal = 18.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(Lucide.RefreshCw, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(if (isLoading) "Перевіряємо…" else "Перевірити зараз", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Lucide.RefreshCw, contentDescription = null, tint = hw.powerOn, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (isLoading) "ОПИТУВАННЯ…" else "ПЕРЕВІРИТИ ЗАРАЗ",
+                        color = hw.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = MonoTabular
+                    )
+                }
             }
         }
     }

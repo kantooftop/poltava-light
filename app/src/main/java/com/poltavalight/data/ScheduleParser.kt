@@ -3,215 +3,146 @@ package com.poltavalight.data
 import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
 import java.security.MessageDigest
+import java.util.Calendar
 
 /**
- * Parses the HTML schedule table and JSON emergency data
- * from the POE website into structured data models.
+ * Single-pass parsed bundle containing both Today's and Tomorrow's schedules across all 12 queues.
+ */
+data class ParsedGpvBundle(
+    val todayQueues: Map<String, DailySchedule>,
+    val tomorrowQueues: Map<String, DailySchedule>,
+    val dateText: String,
+    val summaryText: String
+)
+
+/**
+ * Parses the HTML schedule table and JSON emergency data from POE into structured models.
+ * Optimized with pre-compiled Regex instances and single-pass Jsoup DOM traversal.
  */
 class ScheduleParser {
 
     companion object {
         const val TARGET_QUEUE = "4.2"
+        private val QUEUE_REGEX = Regex("""(\d\.\d)""")
+        private val TIME_REGEX = Regex("""(\d{1,2}):(\d{2})""")
     }
 
     /**
-     * Parse all 12 queues from the GPV HTML page in a single pass.
-     * Returns a map of queueNumber (e.g. "4.2", "6.1") to DailySchedule.
+     * Parses both Today (table 0) and Tomorrow (table 1, if published) for all 12 queues
+     * with a single Jsoup.parse(html) DOM allocation.
      */
-    fun parseAllQueuesFromHtml(html: String): Map<String, DailySchedule> {
-        val resultMap = mutableMapOf<String, DailySchedule>()
-        if (html.isBlank()) return resultMap
-
-        try {
+    fun parseFullGpvDocument(html: String): ParsedGpvBundle {
+        if (html.isBlank()) {
+            return ParsedGpvBundle(emptyMap(), emptyMap(), "", "")
+        }
+        return try {
             val doc = Jsoup.parse(html)
+            val infoBlocks = doc.select("div.gpvinfodetail")
+            val summaryText = infoBlocks.firstOrNull()?.text() ?: ""
+            val dateText = infoBlocks.firstOrNull()?.select("b")?.firstOrNull()?.text() ?: ""
 
-            val summaryText = doc.select("div.gpvinfodetail").firstOrNull()?.text() ?: ""
-            val dateText = doc.select("div.gpvinfodetail b").firstOrNull()?.text() ?: ""
-
-            // Main schedule is in the horizontal table (class 'gpv-table' or first table)
-            val mainTable = doc.select("table.gpv-table").firstOrNull() ?: doc.select("table").firstOrNull()
-                ?: return resultMap
-
-            val rows = mainTable.select("tr")
-            for (row in rows) {
-                val firstCell = row.select("td.gpv-q, th.gpv-q").firstOrNull() ?: continue
-                val rawQueueText = firstCell.text().trim()
-
-                // Extract queue number like "4.2", "6.1"
-                val match = Regex("""(\d\.\d)""").find(rawQueueText) ?: continue
-                val queueNum = match.groupValues[1]
-
-                val cells = row.select("td.gpv-c")
-                if (cells.isEmpty()) continue
-
-                val slots = mutableListOf<TimeSlot>()
-                for (cell in cells) {
-                    val title = cell.attr("title")
-                    val classes = cell.classNames()
-
-                    val status = when {
-                        "gpv-s1" in classes -> SlotStatus.ON
-                        "gpv-s2" in classes -> SlotStatus.OFF
-                        "gpv-s3" in classes -> SlotStatus.SWITCHING
-                        else -> SlotStatus.UNKNOWN
-                    }
-
-                    val timeMatch = Regex("""(\d{1,2}):(\d{2})""").find(title)
-                    val startHour = timeMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                    val startMinute = timeMatch?.groupValues?.get(2)?.toIntOrNull() ?: 0
-
-                    slots.add(
-                        TimeSlot(
-                            startHour = startHour,
-                            startMinute = startMinute,
-                            status = status,
-                            title = title
-                        )
-                    )
-                }
-
-                val sortedSlots = slots.sortedWith(compareBy({ it.startHour }, { it.startMinute }))
-                val rawHash = md5(sortedSlots.joinToString { "${it.startHour}:${it.startMinute}=${it.status}" })
-
-                resultMap[queueNum] = DailySchedule(
-                    date = dateText,
-                    slots = sortedSlots,
-                    summaryText = summaryText,
-                    rawHash = rawHash
-                )
+            val gpvTables = doc.select("table.gpv-table")
+            val todayTable = gpvTables.firstOrNull() ?: doc.select("table").firstOrNull()
+            val todayMap = if (todayTable != null) {
+                parseTableAllQueues(todayTable, dateText, summaryText)
+            } else {
+                emptyMap()
             }
-        } catch (e: Exception) {
-            // Ignore parse errors and return whatever was parsed
-        }
 
-        return resultMap
+            val tomorrowMap = if (gpvTables.size >= 2) {
+                val tomorrowDate = infoBlocks.getOrNull(1)?.select("b")?.firstOrNull()?.text()
+                    ?.takeIf { it.isNotBlank() } ?: "Завтра"
+                parseTableAllQueues(gpvTables[1], tomorrowDate, "Опубліковано графік на завтра")
+            } else {
+                emptyMap()
+            }
+
+            ParsedGpvBundle(
+                todayQueues = todayMap,
+                tomorrowQueues = tomorrowMap,
+                dateText = dateText,
+                summaryText = summaryText
+            )
+        } catch (_: Exception) {
+            ParsedGpvBundle(emptyMap(), emptyMap(), "", "")
+        }
     }
 
-    /**
-     * Parse the GPV HTML page to extract schedule for a target queue (defaults to 4.2).
-     */
-    fun parseGpvHtml(html: String, targetQueue: String = TARGET_QUEUE): DailySchedule {
-        val all = parseAllQueuesFromHtml(html)
-        if (all.containsKey(targetQueue)) {
-            return all[targetQueue]!!
-        }
-
-        // Fallback for custom / partial matches
-        val doc = Jsoup.parse(html)
-        val summaryText = doc.select("div.gpvinfodetail").firstOrNull()?.text() ?: ""
-        val dateText = doc.select("div.gpvinfodetail b").firstOrNull()?.text() ?: ""
-
-        val mainTable = doc.select("table.gpv-table").firstOrNull() ?: doc.select("table").firstOrNull()
-        val slots = mutableListOf<TimeSlot>()
-
-        if (mainTable != null) {
-            for (row in mainTable.select("tr")) {
-                val firstCell = row.select("td.gpv-q, th.gpv-q").firstOrNull() ?: continue
-                val queueText = firstCell.text().trim()
-                if (queueText.contains(targetQueue)) {
-                    for (cell in row.select("td.gpv-c")) {
-                        val title = cell.attr("title")
-                        val classes = cell.classNames()
-
-                        val status = when {
-                            "gpv-s1" in classes -> SlotStatus.ON
-                            "gpv-s2" in classes -> SlotStatus.OFF
-                            "gpv-s3" in classes -> SlotStatus.SWITCHING
-                            else -> SlotStatus.UNKNOWN
-                        }
-
-                        val timeMatch = Regex("""(\d{1,2}):(\d{2})""").find(title)
-                        val startHour = timeMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                        val startMinute = timeMatch?.groupValues?.get(2)?.toIntOrNull() ?: 0
-
-                        slots.add(
-                            TimeSlot(
-                                startHour = startHour,
-                                startMinute = startMinute,
-                                status = status,
-                                title = title
-                            )
-                        )
-                    }
-                    break
-                }
-            }
-        }
-
-        val sortedSlots = slots.sortedWith(compareBy({ it.startHour }, { it.startMinute }))
-        val rawHash = md5(sortedSlots.joinToString { "${it.startHour}:${it.startMinute}=${it.status}" })
-
-        return DailySchedule(
-            date = dateText,
-            slots = sortedSlots,
-            summaryText = summaryText,
-            rawHash = rawHash
-        )
-    }
-
-    /**
-     * Parses tomorrow's schedule if available in a distinct second table or block.
-     * Note: Ignores 'gpv-vtable' which is merely the mobile vertical view of today's schedule.
-     */
-    fun parseTomorrowGpvHtml(html: String, targetQueue: String = TARGET_QUEUE): DailySchedule? {
-        val doc = Jsoup.parse(html)
-        // Find only horizontal gpv-tables, not vertical mobile gpv-vtable
-        val gpvTables = doc.select("table.gpv-table")
-        if (gpvTables.size < 2) return null
-
-        val tomorrowTable = gpvTables[1]
-        val rows = tomorrowTable.select("tr")
-        var tomorrowSlots: List<TimeSlot>? = null
+    private fun parseTableAllQueues(
+        table: Element,
+        dateText: String,
+        summaryText: String
+    ): Map<String, DailySchedule> {
+        val resultMap = LinkedHashMap<String, DailySchedule>(12)
+        val rows = table.select("tr")
 
         for (row in rows) {
             val firstCell = row.select("td.gpv-q, th.gpv-q").firstOrNull() ?: continue
-            val queueText = firstCell.text().trim()
-            if (queueText.contains(targetQueue)) {
-                val slots = mutableListOf<TimeSlot>()
-                for (cell in row.select("td.gpv-c")) {
-                    val title = cell.attr("title")
-                    val classes = cell.classNames()
+            val rawQueueText = firstCell.text().trim()
+            val match = QUEUE_REGEX.find(rawQueueText) ?: continue
+            val queueNum = match.groupValues[1]
 
-                    val status = when {
-                        "gpv-s1" in classes -> SlotStatus.ON
-                        "gpv-s2" in classes -> SlotStatus.OFF
-                        "gpv-s3" in classes -> SlotStatus.SWITCHING
-                        else -> SlotStatus.UNKNOWN
-                    }
+            val cells = row.select("td.gpv-c")
+            if (cells.isEmpty()) continue
 
-                    val timeMatch = Regex("""(\d{1,2}):(\d{2})""").find(title)
-                    val startHour = timeMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                    val startMinute = timeMatch?.groupValues?.get(2)?.toIntOrNull() ?: 0
+            val slots = ArrayList<TimeSlot>(cells.size)
+            for (cell in cells) {
+                val title = cell.attr("title")
+                val classAttr = cell.attr("class")
 
-                    slots.add(
-                        TimeSlot(
-                            startHour = startHour,
-                            startMinute = startMinute,
-                            status = status,
-                            title = title
-                        )
-                    )
+                val status = when {
+                    classAttr.contains("gpv-s1") -> SlotStatus.ON
+                    classAttr.contains("gpv-s2") -> SlotStatus.OFF
+                    classAttr.contains("gpv-s3") -> SlotStatus.SWITCHING
+                    else -> SlotStatus.UNKNOWN
                 }
-                tomorrowSlots = slots.sortedWith(compareBy({ it.startHour }, { it.startMinute }))
-                break
+
+                val timeMatch = TIME_REGEX.find(title)
+                val startHour = timeMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                val startMinute = timeMatch?.groupValues?.get(2)?.toIntOrNull() ?: 0
+
+                slots.add(
+                    TimeSlot(
+                        startHour = startHour,
+                        startMinute = startMinute,
+                        status = status
+                    )
+                )
             }
+
+            slots.sortWith(compareBy({ it.startHour }, { it.startMinute }))
+            val hashInput = buildString(slots.size * 10) {
+                for (s in slots) {
+                    append(s.startHour).append(':').append(s.startMinute).append('=').append(s.status.ordinal).append(',')
+                }
+            }
+
+            resultMap[queueNum] = DailySchedule(
+                date = dateText,
+                slots = slots,
+                summaryText = summaryText,
+                rawHash = md5(hashInput)
+            )
         }
-
-        if (tomorrowSlots.isNullOrEmpty()) return null
-
-        val tomorrowHash = md5(tomorrowSlots.joinToString { "${it.startHour}:${it.startMinute}=${it.status}" })
-        return DailySchedule(
-            date = "Завтра",
-            slots = tomorrowSlots,
-            summaryText = "Опубліковано графік на завтра",
-            rawHash = tomorrowHash
-        )
+        return resultMap
     }
 
-    /**
-     * Safely reads a string from JSONObject, treating null, "null", "undefined" and whitespace as empty string.
-     */
+    fun parseAllQueuesFromHtml(html: String): Map<String, DailySchedule> {
+        return parseFullGpvDocument(html).todayQueues
+    }
+
+    fun parseGpvHtml(html: String, targetQueue: String = TARGET_QUEUE): DailySchedule {
+        val bundle = parseFullGpvDocument(html)
+        return bundle.todayQueues[targetQueue]
+            ?: DailySchedule(date = bundle.dateText, slots = emptyList(), summaryText = bundle.summaryText)
+    }
+
+    fun parseTomorrowGpvHtml(html: String, targetQueue: String = TARGET_QUEUE): DailySchedule? {
+        return parseFullGpvDocument(html).tomorrowQueues[targetQueue]
+    }
+
     private fun optCleanString(obj: JSONObject, key: String): String {
         if (obj.isNull(key)) return ""
         val value = obj.optString(key, "").trim()
@@ -222,17 +153,13 @@ class ScheduleParser {
         }
     }
 
-    /**
-     * Parse emergency JSON response.
-     */
     fun parseEmergencyJson(json: String): List<EmergencyEvent> {
         val events = mutableListOf<EmergencyEvent>()
-
         try {
             val trimmed = json.trim()
+            if (trimmed.isEmpty() || trimmed == "[]") return events
             val arr = if (trimmed.startsWith("{")) {
-                val root = JSONObject(trimmed)
-                root.optJSONArray("value") ?: JSONArray()
+                JSONObject(trimmed).optJSONArray("value") ?: JSONArray()
             } else {
                 JSONArray(trimmed)
             }
@@ -255,24 +182,34 @@ class ScheduleParser {
                     )
                 )
             }
-        } catch (e: Exception) {
-            // If JSON parsing fails, return empty list
+        } catch (_: Exception) {
+            // Return empty list on malformed JSON
         }
-
         return events
     }
 
-    /**
-     * Check if there are active emergency outages (GAV or SGAV) right now.
-     */
-    fun hasActiveEmergency(events: List<EmergencyEvent>, currentTotalMinutes: Int = -1, cal: java.util.Calendar = java.util.Calendar.getInstance()): Boolean {
-        val totalMins = if (currentTotalMinutes >= 0) currentTotalMinutes else (cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE))
+    fun hasActiveEmergency(
+        events: List<EmergencyEvent>,
+        currentTotalMinutes: Int = -1,
+        cal: Calendar = Calendar.getInstance()
+    ): Boolean {
+        val totalMins = if (currentTotalMinutes >= 0) {
+            currentTotalMinutes
+        } else {
+            cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        }
         return events.any { it.isCurrentlyActive(totalMins, cal) }
     }
 
     private fun md5(input: String): String {
         val digest = MessageDigest.getInstance("MD5")
         val bytes = digest.digest(input.toByteArray())
-        return bytes.joinToString("") { "%02x".format(it) }
+        val hexChars = "0123456789abcdef"
+        val sb = StringBuilder(bytes.size * 2)
+        for (b in bytes) {
+            val v = b.toInt() and 0xFF
+            sb.append(hexChars[v ushr 4]).append(hexChars[v and 0x0F])
+        }
+        return sb.toString()
     }
 }

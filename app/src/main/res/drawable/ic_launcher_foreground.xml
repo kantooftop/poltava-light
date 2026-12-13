@@ -6,126 +6,75 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Ambient Emerald-Cyan Aura behind Medallion -->
-    <path android:pathData="M23,54a31,31 0 1,0 62,0a31,31 0 1,0 -62,0">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:centerX="54"
-                android:centerY="54"
-                android:gradientRadius="31"
-                android:type="radial">
-                <item android:color="#4034E8A6" android:offset="0.0" />
-                <item android:color="#1A38BDF8" android:offset="0.65" />
-                <item android:color="#00000000" android:offset="1.0" />
-            </gradient>
-        </aapt:attr>
-    </path>
-
-    <!-- Frosted Dark Glass Medallion (r=26.5, strictly inside 66dp safe zone) -->
+    <!-- 3D Mechanical Keycap Bottom Lip -->
     <path
-        android:pathData="M27.5,54a26.5,26.5 0 1,0 53,0a26.5,26.5 0 1,0 -53,0"
+        android:fillColor="#FF0C0C0B"
+        android:pathData="M38,29h32a11,11 0 0,1 11,11v31a11,11 0 0,1 -11,11h-32a11,11 0 0,1 -11,-11v-31a11,11 0 0,1 11,-11z" />
+
+    <!-- Tactile Titanium Keycap Surface (strictly inside 66dp safe zone: 27..81) -->
+    <path
+        android:pathData="M38,27h32a11,11 0 0,1 11,11v30a11,11 0 0,1 -11,11h-32a11,11 0 0,1 -11,-11v-30a11,11 0 0,1 11,-11z"
         android:strokeWidth="1.1">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:endX="74"
-                android:endY="78"
+                android:endY="79"
                 android:startX="34"
-                android:startY="30"
+                android:startY="27"
                 android:type="linear">
-                <item android:color="#EB1A2033" android:offset="0.0" />
-                <item android:color="#F20D101B" android:offset="1.0" />
+                <item android:color="#FF2C2C28" android:offset="0.0" />
+                <item android:color="#FF1D1D1A" android:offset="0.65" />
+                <item android:color="#FF151513" android:offset="1.0" />
             </gradient>
         </aapt:attr>
         <aapt:attr name="android:strokeColor">
             <gradient
                 android:endX="54"
-                android:endY="80.5"
+                android:endY="79"
                 android:startX="54"
-                android:startY="27.5"
+                android:startY="27"
                 android:type="linear">
-                <item android:color="#66FFFFFF" android:offset="0.0" />
-                <item android:color="#14FFFFFF" android:offset="1.0" />
+                <item android:color="#55FFFFFF" android:offset="0.0" />
+                <item android:color="#16FFFFFF" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Subtle Dial Track Ring (r=21.5) -->
+    <!-- Signal Orange Hardware Status LED (top-right corner of keycap) -->
     <path
-        android:fillColor="#00000000"
-        android:pathData="M32.5,54a21.5,21.5 0 1,0 43,0a21.5,21.5 0 1,0 -43,0"
-        android:strokeColor="#16FFFFFF"
-        android:strokeWidth="3.2" />
+        android:fillColor="#38FF5A1F"
+        android:pathData="M67.5,35.5a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0" />
+    <path
+        android:fillColor="#FFFF5A1F"
+        android:pathData="M69.3,35.5a2.7,2.7 0 1,0 5.4,0a2.7,2.7 0 1,0 -5.4,0" />
 
-    <!-- 24h Schedule Arc 1: Power ON (Radiant Mint -> Cyan, 226 deg sweep) -->
+    <!-- Bottom-left Engraved Hardware Micro-bars -->
     <path
-        android:fillColor="#00000000"
-        android:pathData="M62.054 34.066 A21.5 21.5 0 1 1 34.066 62.054"
-        android:strokeLineCap="round"
-        android:strokeWidth="3.3">
-        <aapt:attr name="android:strokeColor">
-            <gradient
-                android:endX="34"
-                android:endY="68"
-                android:startX="68"
-                android:startY="34"
-                android:type="linear">
-                <item android:color="#FF34E8A6" android:offset="0.0" />
-                <item android:color="#FF38BDF8" android:offset="0.6" />
-                <item android:color="#FF8B7CFF" android:offset="1.0" />
-            </gradient>
-        </aapt:attr>
-    </path>
+        android:fillColor="#40F2EFE9"
+        android:pathData="M34,71h4v2h-4z M40,71h4v2h-4z M46,71h4v2h-4z" />
 
-    <!-- 24h Schedule Arc 2: Outage / Switching Window (Amber -> Coral, 80 deg sweep) -->
+    <!-- Phosphor Lime LED Glow behind Bolt -->
     <path
-        android:fillColor="#00000000"
-        android:pathData="M32.513 53.25 A21.5 21.5 0 0 1 51.008 32.709"
-        android:strokeLineCap="round"
-        android:strokeWidth="3.3">
-        <aapt:attr name="android:strokeColor">
-            <gradient
-                android:endX="51"
-                android:endY="32.7"
-                android:startX="32.5"
-                android:startY="53.2"
-                android:type="linear">
-                <item android:color="#FFFFB547" android:offset="0.0" />
-                <item android:color="#FFFF4D6D" android:offset="1.0" />
-            </gradient>
-        </aapt:attr>
-    </path>
+        android:fillColor="#33B8FF3B"
+        android:pathData="M59.558 43.44 a2.13 2.13 0 0 0 -3.513 -2.217 l-12.78 12.78 A2.13 2.13 0 0 0 44.77 57.64 h5.683 a0.71 0.71 0 0 1 0.669 0.946 L48.442 66.16 a2.13 2.13 0 0 0 3.514 2.215 l12.78 -12.78 A2.13 2.13 0 0 0 63.23 51.96 h-5.676 a0.71 0.71 0 0 1 -0.67 -0.947 Z" />
 
-    <!-- Orbital "NOW" Beacon Halo & Dot at top gap (56.62, 32.66) -->
+    <!-- Phosphor Lime Rounded Lucide Zap Centerpiece -->
     <path
-        android:fillColor="#4DFFFFFF"
-        android:pathData="M53.12,32.66a3.5,3.5 0 1,0 7,0a3.5,3.5 0 1,0 -7,0" />
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M54.62,32.66a2.0,2.0 0 1,0 4,0a2.0,2.0 0 1,0 -4,0" />
-
-    <!-- Soft Drop Glow under Center Bolt -->
-    <path
-        android:fillColor="#3D34E8A6"
-        android:pathData="M59.558 43.94 a2.13 2.13 0 0 0 -3.513 -2.217 l-12.78 12.78 A2.13 2.13 0 0 0 44.77 58.14 h5.683 a0.71 0.71 0 0 1 0.669 0.946 L48.442 66.66 a2.13 2.13 0 0 0 3.514 2.215 l12.78 -12.78 A2.13 2.13 0 0 0 63.23 52.46 h-5.676 a0.71 0.71 0 0 1 -0.67 -0.947 Z" />
-
-    <!-- Hero Centerpiece: Rounded Lucide Zap with Luminous Gradient & Specular Rim -->
-    <path
-        android:pathData="M59.558 42.64 a2.13 2.13 0 0 0 -3.513 -2.217 l-12.78 12.78 A2.13 2.13 0 0 0 44.77 56.84 h5.683 a0.71 0.71 0 0 1 0.669 0.946 L48.442 65.36 a2.13 2.13 0 0 0 3.514 2.215 l12.78 -12.78 A2.13 2.13 0 0 0 63.23 51.16 h-5.676 a0.71 0.71 0 0 1 -0.67 -0.947 Z"
-        android:strokeColor="#CCFFFFFF"
+        android:pathData="M59.558 42.14 a2.13 2.13 0 0 0 -3.513 -2.217 l-12.78 12.78 A2.13 2.13 0 0 0 44.77 56.34 h5.683 a0.71 0.71 0 0 1 0.669 0.946 L48.442 64.86 a2.13 2.13 0 0 0 3.514 2.215 l12.78 -12.78 A2.13 2.13 0 0 0 63.23 50.66 h-5.676 a0.71 0.71 0 0 1 -0.67 -0.947 Z"
+        android:strokeColor="#CCF2FFC4"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:strokeWidth="0.65">
+        android:strokeWidth="0.6">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:endX="62"
-                android:endY="67"
-                android:startX="45"
-                android:startY="41"
+                android:endX="61"
+                android:endY="66"
+                android:startX="46"
+                android:startY="40"
                 android:type="linear">
-                <item android:color="#FFFFFFFF" android:offset="0.0" />
-                <item android:color="#FFA7F9DA" android:offset="0.45" />
-                <item android:color="#FF34E8A6" android:offset="0.82" />
-                <item android:color="#FF38BDF8" android:offset="1.0" />
+                <item android:color="#FFE8FFAD" android:offset="0.0" />
+                <item android:color="#FFB8FF3B" android:offset="0.55" />
+                <item android:color="#FF8CE81A" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>

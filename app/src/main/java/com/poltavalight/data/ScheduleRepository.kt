@@ -8,11 +8,13 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 
 /**
- * Repository that combines API fetching, parsing, and local state tracking.
- * Automatically caches all 12 queues of Poltava region so the app works
- * immediately offline, on app resume, or when VPN limits access.
+ * Repository combining concurrent API fetching, single-pass HTML parsing,
+ * compact multi-queue offline caching (Today + Tomorrow for all 12 queues),
+ * and hardware theme state persistence.
  */
 class ScheduleRepository(private val context: Context) {
 
@@ -33,12 +35,10 @@ class ScheduleRepository(private val context: Context) {
         private const val KEY_SELECTED_QUEUE = "selected_queue"
         private const val KEY_SELECTED_QUEUE_LABEL = "selected_queue_label"
         private const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"
+        private const val KEY_HARDWARE_VARIANT = "hardware_design_variant" // 0 = TE-01 Field, 1 = NTH-24 OLED
 
         const val ACTION_SCHEDULE_UPDATED = "com.poltavalight.action.SCHEDULE_UPDATED"
 
-        /**
-         * All 12 queues (sub-queues) of Poltavaoblenergo across the Poltava region.
-         */
         val ALL_POLTAVA_QUEUES = listOf(
             "1.1", "1.2",
             "2.1", "2.2",
@@ -47,21 +47,16 @@ class ScheduleRepository(private val context: Context) {
             "5.1", "5.2",
             "6.1", "6.2"
         )
+
+        private val IO_POOL = Executors.newFixedThreadPool(2)
     }
 
-    /**
-     * Get the active queue number (e.g. "4.2").
-     */
     fun getSelectedQueueNumber(): String {
         return prefs.getString(KEY_SELECTED_QUEUE, "4.2") ?: "4.2"
     }
 
-    /**
-     * Get the active queue label (e.g. "Черга 4.2").
-     */
     fun getSelectedQueueLabel(): String {
-        val q = getSelectedQueueNumber()
-        return "Черга $q"
+        return "Черга ${getSelectedQueueNumber()}"
     }
 
     fun setSelectedQueue(queueNumber: String, label: String = "Черга $queueNumber") {
@@ -72,8 +67,16 @@ class ScheduleRepository(private val context: Context) {
     }
 
     /**
-     * Are 15-minute outage reminders enabled?
+     * Hardware UI variant: 0 = B1 (TE-01 Field Instrument), 1 = B2 (NTH-24 Stealth OLED).
      */
+    fun getHardwareVariant(): Int {
+        return prefs.getInt(KEY_HARDWARE_VARIANT, 0)
+    }
+
+    fun setHardwareVariant(variant: Int) {
+        prefs.edit().putInt(KEY_HARDWARE_VARIANT, variant).apply()
+    }
+
     fun isNotificationsEnabled(): Boolean {
         return prefs.getBoolean(KEY_NOTIFICATIONS_ENABLED, true)
     }
@@ -82,9 +85,6 @@ class ScheduleRepository(private val context: Context) {
         prefs.edit().putBoolean(KEY_NOTIFICATIONS_ENABLED, enabled).apply()
     }
 
-    /**
-     * Get list of all official queues.
-     */
     fun getSavedQueues(): List<SavedQueue> {
         return ALL_POLTAVA_QUEUES.map { q ->
             SavedQueue(id = q, label = "Черга $q", queueNumber = q)
@@ -92,32 +92,43 @@ class ScheduleRepository(private val context: Context) {
     }
 
     /**
-     * Perform a full check: fetch schedule + emergencies, cache all queues, detect changes.
+     * Returns true if all 12 queues were fetched recently, allowing 0ms queue switching
+     * without redundant network traffic.
+     */
+    fun isCacheFresh(maxAgeMs: Long = 90_000L): Boolean {
+        val lastTs = prefs.getLong(KEY_LAST_CHECK_TIMESTAMP, 0L)
+        if (lastTs == 0L) return false
+        return (System.currentTimeMillis() - lastTs) in 0..maxAgeMs
+    }
+
+    /**
+     * Concurrent fetch (GPV HTML + Emergency JSON in parallel) + single-pass DOM parse
+     * + atomic SharedPreferences batch write for all 12 queues (Today & Tomorrow).
      */
     fun performCheck(queueNumber: String = getSelectedQueueNumber()): CheckResult {
         return try {
-            val gpvHtml = api.fetchGpvHtml()
-            val emergencyJson = api.fetchEmergencyJson()
+            val gpvFuture = IO_POOL.submit(Callable { api.fetchGpvHtml() })
+            val emergencyFuture = IO_POOL.submit(Callable { api.fetchEmergencyJson() })
 
-            // Parse all 12 queues at once
-            val allQueues = parser.parseAllQueuesFromHtml(gpvHtml)
-            val schedule = allQueues[queueNumber] ?: parser.parseGpvHtml(gpvHtml, queueNumber)
-            val tomorrowSchedule = parser.parseTomorrowGpvHtml(gpvHtml, queueNumber)
+            val gpvHtml = gpvFuture.get()
+            val emergencyJson = emergencyFuture.get()
+
+            val bundle = parser.parseFullGpvDocument(gpvHtml)
+            val schedule = bundle.todayQueues[queueNumber]
+                ?: DailySchedule(date = bundle.dateText, slots = emptyList(), summaryText = bundle.summaryText)
+            val tomorrowSchedule = bundle.tomorrowQueues[queueNumber]
             val emergencies = parser.parseEmergencyJson(emergencyJson)
 
             val checkTime = currentTimeFormatted()
             val now = System.currentTimeMillis()
-            prefs.edit()
-                .putString(KEY_LAST_CHECK_TIME, checkTime)
-                .putLong(KEY_LAST_CHECK_TIMESTAMP, now)
-                .apply()
 
-            // Cache all 12 queues for instant offline and cross-queue switching
-            cacheAllQueues(allQueues, schedule.date, schedule.summaryText)
-            cacheTomorrowSchedule(tomorrowSchedule, queueNumber)
-            cacheEmergencies(emergencies)
+            persistFullSnapshot(
+                bundle = bundle,
+                emergencies = emergencies,
+                checkTime = checkTime,
+                timestamp = now
+            )
 
-            // Broadcast update to widgets and components
             notifyDataUpdated()
 
             CheckResult(
@@ -126,23 +137,16 @@ class ScheduleRepository(private val context: Context) {
                 emergencies = emergencies
             )
         } catch (e: Exception) {
-            // On failure (e.g. VPN geo-block or offline), provide the cached data for selected queue
-            val cachedSchedule = getCachedSchedule(queueNumber)
-            val cachedTomorrow = getCachedTomorrowSchedule(queueNumber)
-            val cachedEmergencies = getCachedEmergencies()
-
+            val causeMsg = e.cause?.localizedMessage ?: e.localizedMessage ?: "Помилка зв'язку з сайтом обленерго"
             CheckResult(
-                schedule = cachedSchedule,
-                tomorrowSchedule = cachedTomorrow,
-                emergencies = cachedEmergencies,
-                error = e.localizedMessage ?: "Помилка зв'язку з сайтом обленерго"
+                schedule = getCachedSchedule(queueNumber),
+                tomorrowSchedule = getCachedTomorrowSchedule(queueNumber),
+                emergencies = getCachedEmergencies(),
+                error = causeMsg
             )
         }
     }
 
-    /**
-     * Get instantly cached check result for a queue without triggering network.
-     */
     fun getCachedCheckResult(queueNumber: String = getSelectedQueueNumber()): CheckResult {
         return CheckResult(
             schedule = getCachedSchedule(queueNumber),
@@ -151,17 +155,11 @@ class ScheduleRepository(private val context: Context) {
         )
     }
 
-    /**
-     * Check if the schedule has changed compared to last known state.
-     */
     fun hasScheduleChanged(newHash: String): Boolean {
         val lastHash = prefs.getString(KEY_LAST_SCHEDULE_HASH, "") ?: ""
         return lastHash.isNotEmpty() && lastHash != newHash
     }
 
-    /**
-     * Check if there's a new emergency event we haven't notified about.
-     */
     fun hasNewEmergency(emergencies: List<EmergencyEvent>): Boolean {
         val activeEmergencies = emergencies.filter { it.typeId == 1 || it.typeId == 2 }
         if (activeEmergencies.isEmpty()) return false
@@ -174,9 +172,6 @@ class ScheduleRepository(private val context: Context) {
         return newIds != lastIds
     }
 
-    /**
-     * Save the current state so we can detect future changes.
-     */
     fun saveCurrentState(scheduleHash: String, emergencies: List<EmergencyEvent>) {
         val emergencyIds = emergencies
             .filter { it.typeId == 1 || it.typeId == 2 }
@@ -194,9 +189,6 @@ class ScheduleRepository(private val context: Context) {
         return prefs.getString(KEY_LAST_CHECK_TIME, "—") ?: "—"
     }
 
-    /**
-     * Get user-friendly relative update time: e.g. "щойно", "15 хв тому", "2 год тому".
-     */
     fun getRelativeUpdateTime(): String {
         val lastTs = prefs.getLong(KEY_LAST_CHECK_TIMESTAMP, 0L)
         if (lastTs == 0L) {
@@ -217,137 +209,49 @@ class ScheduleRepository(private val context: Context) {
         return sdf.format(Date())
     }
 
-    /**
-     * Cache all parsed queues into SharedPreferences for offline and quick switching.
-     */
-    private fun cacheAllQueues(
-        schedules: Map<String, DailySchedule>,
-        dateText: String,
-        summaryText: String
+    private fun serializeSlotsCompact(slots: List<TimeSlot>): String {
+        val arr = JSONArray()
+        for (slot in slots) {
+            val obj = JSONObject()
+            obj.put("h", slot.startHour)
+            obj.put("m", slot.startMinute)
+            obj.put("s", slot.status.name)
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+
+    private fun persistFullSnapshot(
+        bundle: ParsedGpvBundle,
+        emergencies: List<EmergencyEvent>,
+        checkTime: String,
+        timestamp: Long
     ) {
         try {
             val editor = prefs.edit()
-            editor.putString(KEY_CACHED_SCHEDULE_DATE, dateText)
-            editor.putString(KEY_CACHED_SCHEDULE_SUMMARY, summaryText)
+            editor.putString(KEY_LAST_CHECK_TIME, checkTime)
+            editor.putLong(KEY_LAST_CHECK_TIMESTAMP, timestamp)
+            editor.putString(KEY_CACHED_SCHEDULE_DATE, bundle.dateText)
+            editor.putString(KEY_CACHED_SCHEDULE_SUMMARY, bundle.summaryText)
 
-            for ((queueNum, schedule) in schedules) {
-                val arr = JSONArray()
-                for (slot in schedule.slots) {
-                    val obj = JSONObject()
-                    obj.put("h", slot.startHour)
-                    obj.put("m", slot.startMinute)
-                    obj.put("s", slot.status.name)
-                    obj.put("t", slot.title)
-                    arr.put(obj)
-                }
-                editor.putString("cached_slots_$queueNum", arr.toString())
+            for ((queueNum, schedule) in bundle.todayQueues) {
+                editor.putString("cached_slots_$queueNum", serializeSlotsCompact(schedule.slots))
             }
-            editor.apply()
-        } catch (e: Exception) {
-            // Ignore cache error
-        }
-    }
 
-    /**
-     * Get cached schedule for a specific queue number.
-     */
-    fun getCachedSchedule(queueNumber: String = getSelectedQueueNumber()): DailySchedule? {
-        val raw = prefs.getString("cached_slots_$queueNumber", null)
-            ?: prefs.getString("cached_schedule_slots", null)
-            ?: return null
-
-        return try {
-            val arr = JSONArray(raw)
-            val slots = mutableListOf<TimeSlot>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                slots.add(
-                    TimeSlot(
-                        startHour = obj.getInt("h"),
-                        startMinute = obj.getInt("m"),
-                        status = SlotStatus.valueOf(obj.getString("s")),
-                        title = obj.optString("t", "")
-                    )
-                )
-            }
-            val date = prefs.getString(KEY_CACHED_SCHEDULE_DATE, "") ?: ""
-            val summary = prefs.getString(KEY_CACHED_SCHEDULE_SUMMARY, "") ?: ""
-            DailySchedule(
-                date = date,
-                slots = slots,
-                summaryText = summary
-            )
-        } catch (e: Exception) {
-            null
-        }
-    }
-
-    /**
-     * Cached schedules of all 12 queues (null where a queue has not been cached yet).
-     * Used by the "Усі черги зараз" overview.
-     */
-    fun getCachedAllQueues(): Map<String, DailySchedule?> {
-        return ALL_POLTAVA_QUEUES.associateWith { q ->
-            if (prefs.contains("cached_slots_$q")) getCachedSchedule(q) else null
-        }
-    }
-
-    private fun cacheTomorrowSchedule(tomorrow: DailySchedule?, queueNumber: String) {
-        try {
-            val editor = prefs.edit()
-            if (tomorrow != null && tomorrow.slots.isNotEmpty()) {
-                editor.putString(KEY_CACHED_TOMORROW_DATE, tomorrow.date)
-                val arr = JSONArray()
-                for (slot in tomorrow.slots) {
-                    val obj = JSONObject()
-                    obj.put("h", slot.startHour)
-                    obj.put("m", slot.startMinute)
-                    obj.put("s", slot.status.name)
-                    obj.put("t", slot.title)
-                    arr.put(obj)
+            if (bundle.tomorrowQueues.isNotEmpty()) {
+                val firstTomorrowDate = bundle.tomorrowQueues.values.firstOrNull()?.date ?: "Завтра"
+                editor.putString(KEY_CACHED_TOMORROW_DATE, firstTomorrowDate)
+                for ((queueNum, tmrSchedule) in bundle.tomorrowQueues) {
+                    editor.putString("cached_tomorrow_slots_$queueNum", serializeSlotsCompact(tmrSchedule.slots))
                 }
-                editor.putString("cached_tomorrow_slots_$queueNumber", arr.toString())
             } else {
-                editor.remove("cached_tomorrow_slots_$queueNumber")
                 editor.remove(KEY_CACHED_TOMORROW_DATE)
+                for (q in ALL_POLTAVA_QUEUES) {
+                    editor.remove("cached_tomorrow_slots_$q")
+                }
             }
-            editor.apply()
-        } catch (e: Exception) {
-            // Ignore
-        }
-    }
 
-    fun getCachedTomorrowSchedule(queueNumber: String = getSelectedQueueNumber()): DailySchedule? {
-        val raw = prefs.getString("cached_tomorrow_slots_$queueNumber", null) ?: return null
-        return try {
-            val arr = JSONArray(raw)
-            val slots = mutableListOf<TimeSlot>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                slots.add(
-                    TimeSlot(
-                        startHour = obj.getInt("h"),
-                        startMinute = obj.getInt("m"),
-                        status = SlotStatus.valueOf(obj.getString("s")),
-                        title = obj.optString("t", "")
-                    )
-                )
-            }
-            if (slots.isEmpty()) return null
-            val date = prefs.getString(KEY_CACHED_TOMORROW_DATE, "Завтра") ?: "Завтра"
-            DailySchedule(
-                date = date,
-                slots = slots,
-                summaryText = "Опубліковано графік на завтра"
-            )
-        } catch (e: Exception) {
-            null
-        }
-    }
-
-    private fun cacheEmergencies(emergencies: List<EmergencyEvent>) {
-        try {
-            val arr = JSONArray()
+            val emArr = JSONArray()
             for (ev in emergencies) {
                 val obj = JSONObject()
                 obj.put("date", ev.date)
@@ -360,11 +264,75 @@ class ScheduleRepository(private val context: Context) {
                 obj.put("rn", ev.reasonName)
                 obj.put("note", ev.note)
                 obj.put("vol", ev.volume)
-                arr.put(obj)
+                emArr.put(obj)
             }
-            prefs.edit().putString(KEY_CACHED_EMERGENCIES_JSON, arr.toString()).apply()
-        } catch (e: Exception) {
-            // Ignore
+            editor.putString(KEY_CACHED_EMERGENCIES_JSON, emArr.toString())
+            editor.apply()
+        } catch (_: Exception) {
+            // Ignore disk write failure
+        }
+    }
+
+    fun getCachedSchedule(queueNumber: String = getSelectedQueueNumber()): DailySchedule? {
+        val raw = prefs.getString("cached_slots_$queueNumber", null)
+            ?: prefs.getString("cached_schedule_slots", null)
+            ?: return null
+
+        return try {
+            val arr = JSONArray(raw)
+            val slots = ArrayList<TimeSlot>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                slots.add(
+                    TimeSlot(
+                        startHour = obj.getInt("h"),
+                        startMinute = obj.getInt("m"),
+                        status = SlotStatus.valueOf(obj.getString("s"))
+                    )
+                )
+            }
+            val date = prefs.getString(KEY_CACHED_SCHEDULE_DATE, "") ?: ""
+            val summary = prefs.getString(KEY_CACHED_SCHEDULE_SUMMARY, "") ?: ""
+            DailySchedule(
+                date = date,
+                slots = slots,
+                summaryText = summary
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun getCachedAllQueues(): Map<String, DailySchedule?> {
+        return ALL_POLTAVA_QUEUES.associateWith { q ->
+            if (prefs.contains("cached_slots_$q")) getCachedSchedule(q) else null
+        }
+    }
+
+    fun getCachedTomorrowSchedule(queueNumber: String = getSelectedQueueNumber()): DailySchedule? {
+        val raw = prefs.getString("cached_tomorrow_slots_$queueNumber", null) ?: return null
+        return try {
+            val arr = JSONArray(raw)
+            val slots = ArrayList<TimeSlot>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                slots.add(
+                    TimeSlot(
+                        startHour = obj.getInt("h"),
+                        startMinute = obj.getInt("m"),
+                        status = SlotStatus.valueOf(obj.getString("s"))
+                    )
+                )
+            }
+            if (slots.isEmpty()) return null
+            val date = prefs.getString(KEY_CACHED_TOMORROW_DATE, "Завтра") ?: "Завтра"
+            DailySchedule(
+                date = date,
+                slots = slots,
+                summaryText = "Опубліковано графік на завтра"
+            )
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -382,7 +350,7 @@ class ScheduleRepository(private val context: Context) {
         val raw = prefs.getString(KEY_CACHED_EMERGENCIES_JSON, null) ?: return emptyList()
         return try {
             val arr = JSONArray(raw)
-            val list = mutableListOf<EmergencyEvent>()
+            val list = ArrayList<EmergencyEvent>(arr.length())
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
                 list.add(
@@ -402,17 +370,18 @@ class ScheduleRepository(private val context: Context) {
                 )
             }
             list
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             emptyList()
         }
     }
 
     fun notifyDataUpdated() {
         try {
-            val intent = Intent(ACTION_SCHEDULE_UPDATED)
-            intent.setPackage(context.packageName)
+            val intent = Intent(ACTION_SCHEDULE_UPDATED).apply {
+                setPackage(context.packageName)
+            }
             context.sendBroadcast(intent)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             // Ignore broadcast failure
         }
     }

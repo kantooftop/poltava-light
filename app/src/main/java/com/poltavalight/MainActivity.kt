@@ -26,17 +26,17 @@ import androidx.core.view.WindowCompat
 import com.poltavalight.data.CheckResult
 import com.poltavalight.data.ScheduleRepository
 import com.poltavalight.ui.MainScreen
+import com.poltavalight.ui.theme.LocalHardwarePalette
 import com.poltavalight.ui.theme.PoltavaLightTheme
-import com.poltavalight.ui.theme.RevolutBlack
 import com.poltavalight.widget.LightAppWidgetProvider
 import com.poltavalight.widget.SplitAppWidgetProvider
-import kotlinx.coroutines.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var repository: ScheduleRepository
-
-    // Power connection live state
     private val isChargingState = mutableStateOf(false)
 
     private val powerReceiver = object : BroadcastReceiver() {
@@ -45,7 +45,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // Dynamic callback for notification permission requests
     private var onNotificationPermissionResult: ((Boolean) -> Unit)? = null
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -56,13 +55,11 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // 1. Enable modern edge-to-edge with transparent system bars
         enableEdgeToEdge()
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = android.graphics.Color.TRANSPARENT
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
 
-        // 2. Ensure status bar and navigation bar icons remain bright/light (white) on dark theme
         val insetsController = WindowCompat.getInsetsController(window, window.decorView)
         insetsController.isAppearanceLightStatusBars = false
         insetsController.isAppearanceLightNavigationBars = false
@@ -72,7 +69,6 @@ class MainActivity : ComponentActivity() {
         repository = ScheduleRepository(this)
         checkBatteryState()
 
-        // Register power connection broadcast receiver
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_POWER_DISCONNECTED)
@@ -80,20 +76,21 @@ class MainActivity : ComponentActivity() {
         }
         registerReceiver(powerReceiver, filter)
 
-        // Request to disable battery optimization
         requestBatteryOptimizationExemption()
 
         setContent {
-            PoltavaLightTheme {
+            var hardwareVariant by remember { mutableIntStateOf(repository.getHardwareVariant()) }
+
+            PoltavaLightTheme(hardwareVariant = hardwareVariant) {
+                val hw = LocalHardwarePalette.current
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    color = RevolutBlack
+                    color = hw.chassisBg
                 ) {
                     val initialQueue = remember { repository.getSelectedQueueNumber() }
                     var selectedQueueNumber by remember { mutableStateOf(initialQueue) }
                     var selectedQueueLabel by remember { mutableStateOf(repository.getSelectedQueueLabel()) }
 
-                    // Instantly load cached data so launching from widget or launcher is immediate!
                     var checkResult by remember {
                         mutableStateOf<CheckResult?>(repository.getCachedCheckResult(initialQueue))
                     }
@@ -112,16 +109,18 @@ class MainActivity : ComponentActivity() {
                         isLoading = true
                         scope.launch(Dispatchers.IO) {
                             val result = repository.performCheck(queue)
-                            if (result.schedule != null) {
+                            if (result.schedule != null && result.schedule.rawHash.isNotEmpty()) {
                                 repository.saveCurrentState(
                                     result.schedule.rawHash,
                                     result.emergencies
                                 )
                             }
+                            val freshQueues = repository.getCachedAllQueues()
+                            val relTime = repository.getRelativeUpdateTime()
                             withContext(Dispatchers.Main) {
                                 checkResult = result
-                                lastCheckTime = repository.getRelativeUpdateTime()
-                                allQueues = repository.getCachedAllQueues()
+                                allQueues = freshQueues
+                                lastCheckTime = relTime
                                 isLoading = false
                                 LightAppWidgetProvider.updateAllWidgets(this@MainActivity)
                                 SplitAppWidgetProvider.updateAllWidgets(this@MainActivity)
@@ -129,8 +128,8 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    LaunchedEffect(selectedQueueNumber) {
-                        refresh(selectedQueueNumber)
+                    LaunchedEffect(Unit) {
+                        refresh(initialQueue)
                     }
 
                     MainScreen(
@@ -143,16 +142,28 @@ class MainActivity : ComponentActivity() {
                         savedQueues = savedQueues,
                         isNotificationsEnabled = isNotificationsEnabled,
                         allQueues = allQueues,
+                        hardwareVariant = hardwareVariant,
+                        onToggleHardwareVariant = { newVariant ->
+                            hardwareVariant = newVariant
+                            repository.setHardwareVariant(newVariant)
+                        },
                         onQueueSelected = { queue ->
                             selectedQueueNumber = queue.queueNumber
                             selectedQueueLabel = queue.label
                             repository.setSelectedQueue(queue.queueNumber, queue.label)
 
+                            // Instant 0ms switch from multi-queue cache + immediate widget sync
                             val cached = repository.getCachedCheckResult(queue.queueNumber)
                             if (cached.schedule != null) {
                                 checkResult = cached
                             }
-                            refresh(queue.queueNumber)
+                            LightAppWidgetProvider.updateAllWidgets(this@MainActivity)
+                            SplitAppWidgetProvider.updateAllWidgets(this@MainActivity)
+
+                            // Only hit network if cache is missing or older than 90s
+                            if (cached.schedule == null || !repository.isCacheFresh()) {
+                                refresh(queue.queueNumber)
+                            }
                         },
                         onToggleNotifications = {
                             handleNotificationToggle(isNotificationsEnabled) { newState ->
@@ -174,9 +185,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * Handles notification toggle with permission check on Android 13+ and Toast feedback.
-     */
     private fun handleNotificationToggle(
         currentEnabled: Boolean,
         onStateChanged: (Boolean) -> Unit
@@ -187,29 +195,25 @@ class MainActivity : ComponentActivity() {
             ) == PackageManager.PERMISSION_GRANTED
 
             if (!hasPermission) {
-                // Not granted yet: request permission first, do not toggle silently
                 onNotificationPermissionResult = { granted ->
-                    if (granted) {
-                        repository.setNotificationsEnabled(true)
-                        onStateChanged(true)
-                        Toast.makeText(this, "Сповіщення увімкнено", Toast.LENGTH_SHORT).show()
-                    } else {
-                        repository.setNotificationsEnabled(false)
-                        onStateChanged(false)
-                        Toast.makeText(this, "Потрібен дозвіл для відправки сповіщень", Toast.LENGTH_SHORT).show()
-                    }
+                    repository.setNotificationsEnabled(granted)
+                    onStateChanged(granted)
+                    val msg = if (granted) "Сповіщення увімкнено" else "Потрібен дозвіл для відправки сповіщень"
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                 }
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 return
             }
         }
 
-        // Permission already granted or Android < 13
         val newState = !currentEnabled
         repository.setNotificationsEnabled(newState)
         onStateChanged(newState)
-        val msg = if (newState) "Сповіщення увімкнено" else "Сповіщення вимкнено"
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+        Toast.makeText(
+            this,
+            if (newState) "Сповіщення увімкнено" else "Сповіщення вимкнено",
+            Toast.LENGTH_SHORT
+        ).show()
     }
 
     override fun onResume() {
@@ -221,19 +225,17 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
         try {
             unregisterReceiver(powerReceiver)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             // Ignore
         }
     }
 
     private fun checkBatteryState() {
-        val batteryStatus: Intent? = IntentFilter(Intent.ACTION_BATTERY_CHANGED).let { filter ->
-            registerReceiver(null, filter)
-        }
+        val batteryStatus: Intent? = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val status: Int = batteryStatus?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-        val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+        isChargingState.value =
+            status == BatteryManager.BATTERY_STATUS_CHARGING ||
                 status == BatteryManager.BATTERY_STATUS_FULL
-        isChargingState.value = isCharging
     }
 
     private fun requestBatteryOptimizationExemption() {
@@ -244,7 +246,7 @@ class MainActivity : ComponentActivity() {
                     data = Uri.parse("package:$packageName")
                 }
                 startActivity(intent)
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 // Ignore
             }
         }

@@ -1,5 +1,6 @@
 package com.poltavalight.data
 
+import androidx.compose.runtime.Immutable
 import java.util.Locale
 
 /**
@@ -15,16 +16,18 @@ enum class SlotStatus {
 /**
  * A single 30-minute time slot in the daily schedule.
  */
+@Immutable
 data class TimeSlot(
     val startHour: Int,
     val startMinute: Int, // 0 or 30
     val status: SlotStatus,
-    val title: String = "" // e.g. "6.1: 08:00–08:30 — «Вимкнено»..."
+    val title: String = ""
 )
 
 /**
  * Full daily schedule for a queue.
  */
+@Immutable
 data class DailySchedule(
     val date: String, // e.g. "9 листопада 2026"
     val slots: List<TimeSlot>,
@@ -168,6 +171,7 @@ data class DailySchedule(
 /**
  * Statistics for daily schedule.
  */
+@Immutable
 data class ScheduleStats(
     val hoursOn: Double,
     val hoursOff: Double,
@@ -177,6 +181,7 @@ data class ScheduleStats(
 /**
  * Contiguous light window for Smart Planner.
  */
+@Immutable
 data class LightWindow(
     val startHour: Int,
     val startMinute: Int,
@@ -188,6 +193,7 @@ data class LightWindow(
 /**
  * Saved queue entry (e.g. Home, Parents).
  */
+@Immutable
 data class SavedQueue(
     val id: String,
     val label: String,      // e.g. "Дім"
@@ -197,6 +203,7 @@ data class SavedQueue(
 /**
  * Continuous time block for display and grouping.
  */
+@Immutable
 data class ScheduleBlock(
     val startHour: Int,
     val startMinute: Int,
@@ -209,6 +216,7 @@ data class ScheduleBlock(
 /**
  * Emergency outage event (GAV / SGAV / etc.).
  */
+@Immutable
 data class EmergencyEvent(
     val date: String,
     val beginHour: Int,
@@ -271,6 +279,7 @@ data class EmergencyEvent(
 /**
  * Combined result of checking the POE website.
  */
+@Immutable
 data class CheckResult(
     val schedule: DailySchedule?,
     val emergencies: List<EmergencyEvent>,
