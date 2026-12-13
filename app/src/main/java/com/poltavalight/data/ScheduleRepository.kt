@@ -35,7 +35,15 @@ class ScheduleRepository(private val context: Context) {
         private const val KEY_SELECTED_QUEUE = "selected_queue"
         private const val KEY_SELECTED_QUEUE_LABEL = "selected_queue_label"
         private const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"
-        private const val KEY_HARDWARE_VARIANT = "hardware_design_variant" // 0 = TE-01 Field, 1 = NTH-24 OLED
+        private const val KEY_NOTIFY_EMERGENCY = "notify_emergency"
+        private const val KEY_NOTIFY_SCHEDULE_CHANGE = "notify_schedule_change"
+        private const val KEY_NOTIFY_TOMORROW = "notify_tomorrow_published"
+        private const val KEY_NOTIFY_REMINDER = "notify_reminder"
+        private const val KEY_REMINDER_LEAD_MIN = "reminder_lead_minutes"
+        private const val KEY_QUIET_HOURS = "quiet_hours_enabled"
+        private const val KEY_ONGOING_INDICATOR = "ongoing_indicator_enabled"
+        private const val KEY_LAST_TOMORROW_HASH = "last_tomorrow_hash"
+        private const val KEY_BATTERY_PROMPT_SHOWN = "battery_prompt_shown"
 
         const val ACTION_SCHEDULE_UPDATED = "com.poltavalight.action.SCHEDULE_UPDATED"
 
@@ -66,15 +74,54 @@ class ScheduleRepository(private val context: Context) {
             .apply()
     }
 
-    /**
-     * Hardware UI variant: 0 = B1 (TE-01 Field Instrument), 1 = B2 (NTH-24 Stealth OLED).
-     */
-    fun getHardwareVariant(): Int {
-        return prefs.getInt(KEY_HARDWARE_VARIANT, 0)
+    fun getNotificationSettings(): NotificationSettings {
+        return NotificationSettings(
+            enabled = prefs.getBoolean(KEY_NOTIFICATIONS_ENABLED, true),
+            emergencyEnabled = prefs.getBoolean(KEY_NOTIFY_EMERGENCY, true),
+            scheduleChangeEnabled = prefs.getBoolean(KEY_NOTIFY_SCHEDULE_CHANGE, true),
+            tomorrowPublishedEnabled = prefs.getBoolean(KEY_NOTIFY_TOMORROW, true),
+            reminderEnabled = prefs.getBoolean(KEY_NOTIFY_REMINDER, true),
+            reminderLeadMinutes = prefs.getInt(KEY_REMINDER_LEAD_MIN, 15),
+            quietHoursEnabled = prefs.getBoolean(KEY_QUIET_HOURS, false),
+            ongoingIndicatorEnabled = prefs.getBoolean(KEY_ONGOING_INDICATOR, false)
+        )
     }
 
-    fun setHardwareVariant(variant: Int) {
-        prefs.edit().putInt(KEY_HARDWARE_VARIANT, variant).apply()
+    fun saveNotificationSettings(settings: NotificationSettings) {
+        prefs.edit()
+            .putBoolean(KEY_NOTIFICATIONS_ENABLED, settings.enabled)
+            .putBoolean(KEY_NOTIFY_EMERGENCY, settings.emergencyEnabled)
+            .putBoolean(KEY_NOTIFY_SCHEDULE_CHANGE, settings.scheduleChangeEnabled)
+            .putBoolean(KEY_NOTIFY_TOMORROW, settings.tomorrowPublishedEnabled)
+            .putBoolean(KEY_NOTIFY_REMINDER, settings.reminderEnabled)
+            .putInt(KEY_REMINDER_LEAD_MIN, settings.reminderLeadMinutes)
+            .putBoolean(KEY_QUIET_HOURS, settings.quietHoursEnabled)
+            .putBoolean(KEY_ONGOING_INDICATOR, settings.ongoingIndicatorEnabled)
+            .apply()
+    }
+
+    fun isInQuietHours(cal: java.util.Calendar = java.util.Calendar.getInstance()): Boolean {
+        if (!prefs.getBoolean(KEY_QUIET_HOURS, false)) return false
+        val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        return hour >= 23 || hour < 7
+    }
+
+    fun hasNewTomorrowSchedule(tomorrowHash: String): Boolean {
+        if (tomorrowHash.isBlank()) return false
+        val lastHash = prefs.getString(KEY_LAST_TOMORROW_HASH, "") ?: ""
+        return lastHash != tomorrowHash
+    }
+
+    fun saveTomorrowHash(tomorrowHash: String) {
+        prefs.edit().putString(KEY_LAST_TOMORROW_HASH, tomorrowHash).apply()
+    }
+
+    fun hasAskedBatteryOptimization(): Boolean {
+        return prefs.getBoolean(KEY_BATTERY_PROMPT_SHOWN, false)
+    }
+
+    fun markBatteryOptimizationAsked() {
+        prefs.edit().putBoolean(KEY_BATTERY_PROMPT_SHOWN, true).apply()
     }
 
     fun isNotificationsEnabled(): Boolean {

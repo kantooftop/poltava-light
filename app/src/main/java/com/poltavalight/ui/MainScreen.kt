@@ -35,13 +35,19 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -54,12 +60,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -78,6 +84,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.poltavalight.data.CheckResult
 import com.poltavalight.data.DailySchedule
 import com.poltavalight.data.EmergencyEvent
+import com.poltavalight.data.NotificationSettings
 import com.poltavalight.data.SavedQueue
 import com.poltavalight.data.ScheduleBlock
 import com.poltavalight.data.ScheduleRepository
@@ -87,25 +94,21 @@ import com.poltavalight.data.TimeSlot
 import com.poltavalight.data.formatDuration
 import com.poltavalight.data.groupSlotsIntoBlocks
 import com.poltavalight.ui.icons.Lucide
-import com.poltavalight.ui.theme.HardwarePalette
-import com.poltavalight.ui.theme.LocalHardwarePalette
+import com.poltavalight.ui.theme.LocalTe01Palette
+import com.poltavalight.ui.theme.Te01Palette
 import kotlinx.coroutines.delay
 import java.util.Calendar
 import java.util.Locale
-import kotlin.math.cos
 import kotlin.math.round
-import kotlin.math.sin
 
 // ====================================================================
-// PoltavaLight v3.0 — Tactile Hardware UI (B1: TE-01 Field / B2: NTH-24 OLED)
-// Optimized per mobile-performance.md, touch-psychology.md & app-design-system:
-//  • Zero 1-second root recomposition storm (isolated leaf LiveCountdownText)
-//  • Lifecycle-gated timers (0% background CPU when screen is off)
-//  • Stable LazyColumn keys & contentTypes + @Immutable models
-//  • >= 48dp touch targets & physical 3D mechanical keycap travel
+// PoltavaLight v3.1 — TE-01 Field Instrument
+//  • Interactive 48-LED scrubbing inspector + Material3 Pull-to-Refresh
+//  • Flexible TE-01 Notification & Lock-Screen Live Indicator Settings Sheet
+//  • Clean single-screen hierarchy (12-queue switchboard in BottomSheet)
+//  • Zero 1-second root recomposition storm (isolated LiveCountdownText)
 // ====================================================================
 
-private val Tabular = TextStyle(fontFeatureSettings = "tnum")
 private val MonoTabular = TextStyle(fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum")
 
 private val EaseStandard = CubicBezierEasing(0.2f, 0f, 0f, 1f)
@@ -129,10 +132,6 @@ private fun rememberSystemReducedMotion(): Boolean {
     }
 }
 
-/**
- * Physical mechanical key press modifier:
- * Depresses downward (+2dp Y) and scales to 0.97f over 120ms ease-out on GPU layer.
- */
 private fun Modifier.hardwareKeyClick(
     enabled: Boolean = true,
     travelDp: Dp = 1.8.dp,
@@ -221,7 +220,7 @@ private fun <T> AnimatedIconSwap(
 
 private data class StatusMeta(val color: Color, val label: String, val code: String, val icon: ImageVector)
 
-private fun HardwarePalette.metaOf(s: SlotStatus): StatusMeta = when (s) {
+private fun Te01Palette.metaOf(s: SlotStatus): StatusMeta = when (s) {
     SlotStatus.ON -> StatusMeta(powerOn, "Світло є", "GRID:ON", Lucide.Lightbulb)
     SlotStatus.OFF -> StatusMeta(powerOff, "Світла немає", "GRID:CUT", Lucide.LightbulbOff)
     SlotStatus.SWITCHING -> StatusMeta(powerSwitching, "Можливе перемикання", "GRID:SW", Lucide.Zap)
@@ -237,7 +236,6 @@ private fun actionWord(s: SlotStatus): String = when (s) {
 
 private fun ScheduleBlock.startMin() = startHour * 60 + startMinute
 private fun ScheduleBlock.endMin() = endHour * 60 + endMinute
-private fun TimeSlot.startMin() = startHour * 60 + startMinute
 
 private fun hm(total: Int): String = String.format(Locale.US, "%02d:%02d", total / 60, total % 60)
 
@@ -254,10 +252,6 @@ private fun formatHours(h: Double): String =
 private fun currentBlockOf(blocks: List<ScheduleBlock>, nowMin: Int): ScheduleBlock? =
     blocks.firstOrNull { nowMin >= it.startMin() && nowMin < it.endMin() }
 
-/**
- * Minute-level lifecycle-aware clock: updates ONLY once every 60 seconds while RESUMED,
- * preventing 1-second recomposition storms across the entire screen.
- */
 @Composable
 private fun rememberCurrentMinute(): Pair<Int, Calendar> {
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -280,10 +274,6 @@ private fun rememberCurrentMinute(): Pair<Int, Calendar> {
     }
 }
 
-/**
- * Isolated leaf composable for 1-second digital countdown.
- * Only this single Text recomposes each second while screen is RESUMED!
- */
 @Composable
 private fun LiveCountdownText(
     endMinutes: Int,
@@ -322,7 +312,7 @@ private fun LiveCountdownText(
 }
 
 // ====================================================================
-// MAIN SCREEN
+// MAIN SCREEN (TE-01 Field Instrument + Pull-to-Refresh)
 // ====================================================================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -334,22 +324,22 @@ fun MainScreen(
     selectedQueueNumber: String,
     selectedQueueLabel: String,
     savedQueues: List<SavedQueue>,
-    isNotificationsEnabled: Boolean,
+    notificationSettings: NotificationSettings,
     allQueues: Map<String, DailySchedule?>,
-    hardwareVariant: Int = 0,
-    onToggleHardwareVariant: (Int) -> Unit = {},
+    onUpdateNotificationSettings: (NotificationSettings) -> Unit,
+    onOpenBatterySettings: () -> Unit,
     onQueueSelected: (SavedQueue) -> Unit,
-    onToggleNotifications: () -> Unit,
     onRefresh: () -> Unit,
     onShare: (String) -> Unit
 ) {
-    val hw = LocalHardwarePalette.current
+    val hw = LocalTe01Palette.current
     val reducedMotion = rememberSystemReducedMotion()
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptic = LocalHapticFeedback.current
 
     var dayIndex by rememberSaveable { mutableIntStateOf(0) }
     var showQueueSheet by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
     var showPast by rememberSaveable { mutableStateOf(false) }
     var emergencyDismissed by rememberSaveable { mutableStateOf(false) }
     var plannerHours by rememberSaveable { mutableIntStateOf(2) }
@@ -363,13 +353,26 @@ fun MainScreen(
         }
     }
 
+    // Native Pull-to-Refresh state
+    val pullRefreshState = rememberPullToRefreshState()
+    if (pullRefreshState.isRefreshing) {
+        LaunchedEffect(true) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onRefresh()
+        }
+    }
+    LaunchedEffect(isLoading) {
+        if (!isLoading && pullRefreshState.isRefreshing) {
+            pullRefreshState.endRefresh()
+        }
+    }
+
     val (nowMin, cal) = rememberCurrentMinute()
 
     val isToday = dayIndex == 0
     val schedule: DailySchedule? = if (isToday) checkResult?.schedule else checkResult?.tomorrowSchedule
     val hasTomorrow = checkResult?.tomorrowSchedule != null
 
-    // Lifecycle-gated auto-poll for tomorrow's schedule while tab is open and empty
     LaunchedEffect(lifecycleOwner, dayIndex, schedule == null) {
         if (dayIndex == 1 && schedule == null) {
             lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -407,13 +410,8 @@ fun MainScreen(
 
     val accent by animateColorAsState(
         targetValue = hw.metaOf(status).color,
-        animationSpec = tween(durationMillis = 320, easing = EaseStandard),
-        label = "hwAccent"
-    )
-    val chassisColor by animateColorAsState(
-        targetValue = hw.chassisBg,
-        animationSpec = tween(durationMillis = 260, easing = EaseStandard),
-        label = "chassisBg"
+        animationSpec = tween(durationMillis = 300, easing = EaseStandard),
+        label = "teAccent"
     )
 
     val doRefresh = {
@@ -426,8 +424,13 @@ fun MainScreen(
     }
 
     CompositionLocalProvider(LocalReducedMotion provides reducedMotion) {
-        Box(Modifier.fillMaxSize().background(chassisColor)) {
-            HardwareChassisBackdrop(isStealthOled = hw.isStealthOled)
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(hw.chassisBg)
+                .nestedScroll(pullRefreshState.nestedScrollConnection)
+        ) {
+            HardwareChassisBackdrop()
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize().systemBarsPadding(),
@@ -439,19 +442,15 @@ fun MainScreen(
                         HardwareTopDeck(
                             queue = selectedQueueNumber,
                             isCharging = isCharging,
-                            notificationsOn = isNotificationsEnabled,
-                            hardwareVariant = hardwareVariant,
-                            onSwitchVariant = { v ->
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onToggleHardwareVariant(v)
-                            },
+                            notificationsOn = notificationSettings.enabled,
+                            ongoingOn = notificationSettings.enabled && notificationSettings.ongoingIndicatorEnabled,
                             onQueueClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 showQueueSheet = true
                             },
-                            onToggleNotifications = {
+                            onOpenSettings = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onToggleNotifications()
+                                showSettingsSheet = true
                             },
                             onShare = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -492,7 +491,7 @@ fun MainScreen(
                 item(key = "hero_deck", contentType = "hero") {
                     StaggeredEntrance(2, alreadyEnteredOnMount) {
                         AnimatedContent(
-                            targetState = Triple(isToday, !isToday && schedule == null, hardwareVariant),
+                            targetState = Pair(isToday, !isToday && schedule == null),
                             transitionSpec = {
                                 if (reducedMotion) {
                                     fadeIn(tween(120)) togetherWith fadeOut(tween(90))
@@ -505,7 +504,7 @@ fun MainScreen(
                                 }
                             },
                             label = "heroSwap"
-                        ) { (_, showEmptyTomorrow, variant) ->
+                        ) { (_, showEmptyTomorrow) ->
                             if (showEmptyTomorrow) {
                                 HardwareEmptyTomorrowDeck(isLoading, doRefresh)
                             } else {
@@ -517,8 +516,7 @@ fun MainScreen(
                                     nextBlock = nextBlock,
                                     nowMin = nowMin,
                                     isToday = isToday,
-                                    accent = accent,
-                                    isRadarMode = variant == 1
+                                    accent = accent
                                 )
                             }
                         }
@@ -528,7 +526,7 @@ fun MainScreen(
                 if (isToday || schedule != null) {
                     item(key = "refresh_key", contentType = "cta") {
                         StaggeredEntrance(3, alreadyEnteredOnMount) {
-                            MechanicalRefreshKey(isLoading, lastCheckTime, accent, doRefresh)
+                            MechanicalRefreshKey(isLoading, lastCheckTime, doRefresh)
                         }
                     }
                     item(key = "stats_row", contentType = "stats") {
@@ -554,13 +552,9 @@ fun MainScreen(
                     }
                 }
 
-                item(key = "all_queues_deck", contentType = "queues") {
-                    HardwareQueueSwitchboard(allQueues, selectedQueueNumber, nowMin, selectQueue)
-                }
-
                 item(key = "footer", contentType = "footer") {
                     Text(
-                        text = "POE-GRID TELEMETRY // poe.pl.ua · SYNC: $lastCheckTime",
+                        text = "POE-GRID TE-01 // poe.pl.ua · SYNC: $lastCheckTime",
                         color = hw.textMuted,
                         fontSize = 11.sp,
                         style = MonoTabular,
@@ -570,8 +564,16 @@ fun MainScreen(
                 }
             }
 
+            // Native Material 3 Pull-to-Refresh indicator in TE-01 colors
+            PullToRefreshContainer(
+                state = pullRefreshState,
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding(),
+                containerColor = hw.panelBg,
+                contentColor = hw.powerOn
+            )
+
             AnimatedVisibility(
-                visible = isLoading,
+                visible = isLoading && !pullRefreshState.isRefreshing,
                 enter = fadeIn(tween(150)),
                 exit = fadeOut(tween(150)),
                 modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding()
@@ -584,6 +586,7 @@ fun MainScreen(
             }
         }
 
+        // 12-Queue Switchboard ModalBottomSheet
         if (showQueueSheet) {
             val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
             ModalBottomSheet(
@@ -594,7 +597,7 @@ fun MainScreen(
             ) {
                 Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp).navigationBarsPadding()) {
                     Text(
-                        "КОМУТАТОР ЧЕРГ // ПОЛТАВА",
+                        "КОМУТАТОР 12 ЧЕРГ // ПОЛТАВСЬКА ОБЛ.",
                         color = hw.textMuted,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
@@ -604,7 +607,7 @@ fun MainScreen(
                     Text("Оберіть вашу чергу", color = hw.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Усі 12 підчерг завантажено в локальний кеш — перемикання миттєве",
+                        "Статус мережі зараз по всіх підчергах — миттєве перемикання",
                         color = hw.textSecondary,
                         fontSize = 12.sp
                     )
@@ -616,44 +619,293 @@ fun MainScreen(
                 }
             }
         }
-    }
-}
 
-// ====================================================================
-// HARDWARE CHASSIS BACKDROP (Engraved Grid for B1 / Dot-Matrix for B2)
-// ====================================================================
-@Composable
-private fun HardwareChassisBackdrop(isStealthOled: Boolean) {
-    Canvas(Modifier.fillMaxSize()) {
-        if (isStealthOled) {
-            // Subtle Nothing-OS dot-matrix perforation on pure #000000 OLED
-            val step = 18.dp.toPx()
-            val dotColor = Color(0xFF171A22)
-            var y = step
-            while (y < size.height) {
-                var x = step
-                while (x < size.width) {
-                    drawCircle(dotColor, radius = 1.15f, center = Offset(x, y))
-                    x += step
-                }
-                y += step
-            }
-        } else {
-            // Subtle Braun/TE instrument calibration hairlines
-            val lineColor = Color(0x09FFFFFF)
-            val step = 72.dp.toPx()
-            var y = step
-            while (y < size.height) {
-                drawLine(lineColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
-                y += step
+        // TE-01 Flexible Notification & Lock-Screen Live Indicator Settings Sheet
+        if (showSettingsSheet) {
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { showSettingsSheet = false },
+                sheetState = sheetState,
+                containerColor = hw.panelBg,
+                contentColor = hw.textPrimary
+            ) {
+                NotificationSettingsSheetContent(
+                    settings = notificationSettings,
+                    onUpdate = { updated ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onUpdateNotificationSettings(updated)
+                    },
+                    onOpenBattery = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenBatterySettings()
+                    }
+                )
             }
         }
     }
 }
 
 // ====================================================================
-// HARDWARE MODULE PANEL (Beveled anodized deck / Carbon module)
+// TE-01 NOTIFICATION & LOCK-SCREEN SETTINGS SHEET
 // ====================================================================
+@Composable
+private fun NotificationSettingsSheetContent(
+    settings: NotificationSettings,
+    onUpdate: (NotificationSettings) -> Unit,
+    onOpenBattery: () -> Unit
+) {
+    val hw = LocalTe01Palette.current
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 28.dp)
+            .navigationBarsPadding(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            "ALERT CONSOLE // TE-01",
+            color = hw.textMuted,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            style = MonoTabular
+        )
+        Text("Сповіщення та індикатор", color = hw.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+
+        // Master Toggle
+        HardwareSettingSwitchRow(
+            icon = if (settings.enabled) Lucide.Bell else Lucide.BellOff,
+            color = if (settings.enabled) hw.powerOn else hw.textMuted,
+            title = "Усі сповіщення",
+            subtitle = "Головний перемикач фонових алертів",
+            checked = settings.enabled,
+            onCheckedChange = { onUpdate(settings.copy(enabled = it)) }
+        )
+
+        // Lock-Screen Live Ongoing Indicator (Option 3)
+        HardwareSettingSwitchRow(
+            icon = Lucide.Activity,
+            color = hw.powerOn,
+            title = "Індикатор на екрані блокування",
+            subtitle = "Тихе постійне сповіщення зі статусом та часом до зміни",
+            checked = settings.ongoingIndicatorEnabled,
+            enabled = settings.enabled,
+            onCheckedChange = { onUpdate(settings.copy(ongoingIndicatorEnabled = it)) }
+        )
+
+        // Category Switches (Option 2)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(hw.recessedBg)
+                .border(1.dp, hw.border, RoundedCornerShape(14.dp))
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            CompactSettingRow(
+                title = "Аварійні ГАВ / СГАВ",
+                subtitle = "Екстрені повідомлення (працюють навіть у тихі години)",
+                checked = settings.emergencyEnabled,
+                enabled = settings.enabled,
+                onCheckedChange = { onUpdate(settings.copy(emergencyEnabled = it)) }
+            )
+            HorizontalDivider(color = hw.border)
+            CompactSettingRow(
+                title = "Зміна графіка на сьогодні",
+                subtitle = "Якщо обленерго оновило години відключень",
+                checked = settings.scheduleChangeEnabled,
+                enabled = settings.enabled,
+                onCheckedChange = { onUpdate(settings.copy(scheduleChangeEnabled = it)) }
+            )
+            HorizontalDivider(color = hw.border)
+            CompactSettingRow(
+                title = "Опубліковано графік на завтра",
+                subtitle = "Сповіщення щойно з'явиться розклад на наступний день",
+                checked = settings.tomorrowPublishedEnabled,
+                enabled = settings.enabled,
+                onCheckedChange = { onUpdate(settings.copy(tomorrowPublishedEnabled = it)) }
+            )
+            HorizontalDivider(color = hw.border)
+            CompactSettingRow(
+                title = "Нагадування до вимкнення",
+                subtitle = "Попередження перед знеструмленням",
+                checked = settings.reminderEnabled,
+                enabled = settings.enabled,
+                onCheckedChange = { onUpdate(settings.copy(reminderEnabled = it)) }
+            )
+        }
+
+        // Reminder Lead Time Selector (10 / 15 / 30 min)
+        if (settings.enabled && settings.reminderEnabled) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "ПОПЕРЕДЖАТИ ЗА:",
+                    color = hw.textMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = MonoTabular
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(10, 15, 30).forEach { mins ->
+                        val sel = settings.reminderLeadMinutes == mins
+                        val shape = RoundedCornerShape(10.dp)
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .clip(shape)
+                                .background(if (sel) hw.powerOn.copy(alpha = 0.18f) else hw.recessedBg)
+                                .border(1.dp, if (sel) hw.powerOn else hw.border, shape)
+                                .hardwareKeyClick { onUpdate(settings.copy(reminderLeadMinutes = mins)) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "$mins ХВ",
+                                color = if (sel) hw.powerOn else hw.textSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                style = MonoTabular
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Quiet Hours (23:00 - 07:00)
+        HardwareSettingSwitchRow(
+            icon = Lucide.Moon,
+            color = hw.powerSwitching,
+            title = "Тихі години (23:00 – 07:00)",
+            subtitle = "Не турбувати вночі плановими нагадуваннями та оновленнями",
+            checked = settings.quietHoursEnabled,
+            enabled = settings.enabled,
+            onCheckedChange = { onUpdate(settings.copy(quietHoursEnabled = it)) }
+        )
+
+        // Manual Battery Optimization Action (replaces nagging startup popup)
+        val btnShape = RoundedCornerShape(12.dp)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(btnShape)
+                .background(hw.secondaryBg)
+                .border(1.dp, hw.border, btnShape)
+                .hardwareKeyClick(onClick = onOpenBattery)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Lucide.BatteryCharging, contentDescription = null, tint = hw.textPrimary, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(10.dp))
+            Text(
+                "Фонова робота без обмежень батареї",
+                color = hw.textPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(Lucide.ChevronRight, contentDescription = null, tint = hw.textMuted, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun HardwareSettingSwitchRow(
+    icon: ImageVector,
+    color: Color,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val hw = LocalTe01Palette.current
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f)
+            .clip(shape)
+            .background(hw.recessedBg)
+            .border(1.dp, if (checked && enabled) color.copy(alpha = 0.45f) else hw.border, shape)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        HardwareIconWell(icon, color, 34.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = hw.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, color = hw.textSecondary, fontSize = 11.sp, lineHeight = 15.sp)
+        }
+        Spacer(Modifier.width(8.dp))
+        Switch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = hw.chassisBg,
+                checkedTrackColor = hw.powerOn,
+                uncheckedThumbColor = hw.textMuted,
+                uncheckedTrackColor = hw.secondaryBg
+            )
+        )
+    }
+}
+
+@Composable
+private fun CompactSettingRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val hw = LocalTe01Palette.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = hw.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, color = hw.textSecondary, fontSize = 11.sp, lineHeight = 15.sp)
+        }
+        Spacer(Modifier.width(8.dp))
+        Switch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = hw.chassisBg,
+                checkedTrackColor = hw.powerOn,
+                uncheckedThumbColor = hw.textMuted,
+                uncheckedTrackColor = hw.secondaryBg
+            )
+        )
+    }
+}
+
+// ====================================================================
+// TE-01 HARDWARE CHASSIS BACKDROP & MODULE PANEL
+// ====================================================================
+@Composable
+private fun HardwareChassisBackdrop() {
+    Canvas(Modifier.fillMaxSize()) {
+        val lineColor = Color(0x09FFFFFF)
+        val step = 72.dp.toPx()
+        var y = step
+        while (y < size.height) {
+            drawLine(lineColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+            y += step
+        }
+    }
+}
+
 @Composable
 private fun HardwareModule(
     modifier: Modifier = Modifier,
@@ -661,7 +913,7 @@ private fun HardwareModule(
     accentBorder: Color? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val hw = LocalHardwarePalette.current
+    val hw = LocalTe01Palette.current
     val shape = RoundedCornerShape(18.dp)
     val borderBrush = if (accentBorder != null) {
         Brush.verticalGradient(listOf(accentBorder.copy(alpha = 0.55f), accentBorder.copy(alpha = 0.2f)))
@@ -682,7 +934,7 @@ private fun HardwareModule(
 
 @Composable
 private fun HardwareIconWell(icon: ImageVector, color: Color, size: Dp = 36.dp) {
-    val hw = LocalHardwarePalette.current
+    val hw = LocalTe01Palette.current
     val shape = RoundedCornerShape(10.dp)
     Box(
         Modifier
@@ -705,20 +957,12 @@ private fun ModuleHeader(
     subtitle: String? = null,
     trailing: @Composable () -> Unit = {}
 ) {
-    val hw = LocalHardwarePalette.current
+    val hw = LocalTe01Palette.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         HardwareIconWell(icon, color)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    code,
-                    color = hw.textMuted,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    style = MonoTabular
-                )
-            }
+            Text(code, color = hw.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, style = MonoTabular)
             Text(title, color = hw.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             if (subtitle != null) {
                 Text(subtitle, color = hw.textSecondary, fontSize = 12.sp, lineHeight = 16.sp)
@@ -736,19 +980,15 @@ private fun HardwareSquareButton(
     isActive: Boolean = false,
     onClick: () -> Unit
 ) {
-    val hw = LocalHardwarePalette.current
+    val hw = LocalTe01Palette.current
     val shape = RoundedCornerShape(12.dp)
     val animatedTint by animateColorAsState(tint, tween(160), label = "hwBtnTint")
     Box(
         Modifier
-            .size(48.dp) // 48dp Android Material touch target standard
+            .size(48.dp)
             .clip(shape)
             .background(hw.secondaryBg)
-            .border(
-                width = 1.dp,
-                color = if (isActive) tint.copy(alpha = 0.55f) else hw.border,
-                shape = shape
-            )
+            .border(1.dp, if (isActive) tint.copy(alpha = 0.55f) else hw.border, shape)
             .hardwareKeyClick(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -784,20 +1024,8 @@ private fun LiveLedDot(color: Color, size: Dp = 8.dp) {
         a
     }
     Box(Modifier.size(size + 6.dp), contentAlignment = Alignment.Center) {
-        Box(
-            Modifier
-                .size(size + 5.dp)
-                .alpha(alpha * 0.28f)
-                .clip(CircleShape)
-                .background(color)
-        )
-        Box(
-            Modifier
-                .size(size)
-                .alpha(alpha)
-                .clip(CircleShape)
-                .background(color)
-        )
+        Box(Modifier.size(size + 5.dp).alpha(alpha * 0.28f).clip(CircleShape).background(color))
+        Box(Modifier.size(size).alpha(alpha).clip(CircleShape).background(color))
     }
 }
 
@@ -819,74 +1047,40 @@ private fun HardwareTag(text: String, color: Color) {
 }
 
 // ====================================================================
-// TOP INSTRUMENT DECK (Queue selector + B1/B2 Hardware Switch + Actions)
+// TOP INSTRUMENT DECK (Clean TE-01 header)
 // ====================================================================
 @Composable
 private fun HardwareTopDeck(
     queue: String,
     isCharging: Boolean,
     notificationsOn: Boolean,
-    hardwareVariant: Int,
-    onSwitchVariant: (Int) -> Unit,
+    ongoingOn: Boolean,
     onQueueClick: () -> Unit,
-    onToggleNotifications: () -> Unit,
+    onOpenSettings: () -> Unit,
     onShare: () -> Unit
 ) {
-    val hw = LocalHardwarePalette.current
+    val hw = LocalTe01Palette.current
     val reducedMotion = LocalReducedMotion.current
 
     Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-        // Upper engraved serial bar + B1/B2 hardware skin toggle
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Lucide.MapPin, contentDescription = null, tint = hw.textMuted, modifier = Modifier.size(12.dp))
             Spacer(Modifier.width(4.dp))
             Text(
-                text = if (hw.isStealthOled) "POE // NTH-24 STEALTH" else "POE // TE-01 FIELD",
+                text = "ПОЛТАВСЬКА ОБЛ. // TE-01 FIELD",
                 color = hw.textMuted,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 style = MonoTabular
             )
             Spacer(Modifier.weight(1f))
-
-            // Physical B1 / B2 Hardware Variant Switcher
-            Row(
-                Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(hw.recessedBg)
-                    .border(1.dp, hw.border, RoundedCornerShape(10.dp))
-                    .padding(2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                listOf(0 to "TE-01", 1 to "OLED").forEach { (id, label) ->
-                    val active = hardwareVariant == id
-                    Box(
-                        Modifier
-                            .heightIn(min = 32.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (active) hw.highlightBg else Color.Transparent)
-                            .hardwareKeyClick { onSwitchVariant(id) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = label,
-                            color = if (active) hw.powerOn else hw.textMuted,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            style = MonoTabular
-                        )
-                    }
-                }
+            if (ongoingOn) {
+                HardwareTag("LOCK LIVE", hw.powerOn)
             }
         }
 
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
 
-        // Main Queue Selector & Action Keys (all >= 48dp touch targets)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Row(
                 Modifier
@@ -900,7 +1094,7 @@ private fun HardwareTopDeck(
                 Text(
                     "ЧЕРГА ",
                     color = hw.textPrimary,
-                    fontSize = 27.sp,
+                    fontSize = 28.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = (-0.5).sp
                 )
@@ -918,13 +1112,7 @@ private fun HardwareTopDeck(
                     },
                     label = "hwQueueRoll"
                 ) { q ->
-                    Text(
-                        q,
-                        color = hw.powerOn,
-                        fontSize = 27.sp,
-                        fontWeight = FontWeight.Bold,
-                        style = MonoTabular
-                    )
+                    Text(q, color = hw.powerOn, fontSize = 28.sp, fontWeight = FontWeight.Bold, style = MonoTabular)
                 }
                 Spacer(Modifier.width(4.dp))
                 Icon(Lucide.ChevronDown, contentDescription = "Змінити чергу", tint = hw.textSecondary, modifier = Modifier.size(22.dp))
@@ -933,9 +1121,9 @@ private fun HardwareTopDeck(
             HardwareSquareButton(
                 icon = if (notificationsOn) Lucide.Bell else Lucide.BellOff,
                 tint = if (notificationsOn) hw.powerOn else hw.textMuted,
-                contentDescription = "Сповіщення",
+                contentDescription = "Налаштування сповіщень",
                 isActive = notificationsOn,
-                onClick = onToggleNotifications
+                onClick = onOpenSettings
             )
             Spacer(Modifier.width(8.dp))
             HardwareSquareButton(
@@ -948,7 +1136,6 @@ private fun HardwareTopDeck(
 
         Spacer(Modifier.height(8.dp))
 
-        // Hardware AC Mains Telemetry Strip
         val sensorColor by animateColorAsState(
             if (isCharging) hw.powerOn else hw.textSecondary,
             tween(220),
@@ -984,11 +1171,11 @@ private fun HardwareTopDeck(
 }
 
 // ====================================================================
-// HARDWARE DAY TOGGLE (48dp touch height + sliding physical switch)
+// HARDWARE DAY TOGGLE
 // ====================================================================
 @Composable
 private fun HardwareDayToggle(selected: Int, hasTomorrow: Boolean, onSelect: (Int) -> Unit) {
-    val hw = LocalHardwarePalette.current
+    val hw = LocalTe01Palette.current
     val outerShape = RoundedCornerShape(14.dp)
     val innerShape = RoundedCornerShape(10.dp)
     val reducedMotion = LocalReducedMotion.current
@@ -1012,7 +1199,6 @@ private fun HardwareDayToggle(selected: Int, hasTomorrow: Boolean, onSelect: (In
             label = "hwDayOffset"
         )
 
-        // Physical Switch Slider
         Box(
             Modifier
                 .offset(x = indicatorOffset)
@@ -1026,11 +1212,7 @@ private fun HardwareDayToggle(selected: Int, hasTomorrow: Boolean, onSelect: (In
         Row(Modifier.fillMaxWidth()) {
             listOf("СЬОГОДНІ" to Lucide.Sun, "ЗАВТРА" to Lucide.Moon).forEachIndexed { i, (label, icon) ->
                 val isSel = selected == i
-                val fg by animateColorAsState(
-                    if (isSel) hw.textPrimary else hw.textMuted,
-                    tween(140),
-                    label = "dayFg"
-                )
+                val fg by animateColorAsState(if (isSel) hw.textPrimary else hw.textMuted, tween(140), label = "dayFg")
                 Row(
                     Modifier
                         .weight(1f)
@@ -1054,7 +1236,7 @@ private fun HardwareDayToggle(selected: Int, hasTomorrow: Boolean, onSelect: (In
 }
 
 // ====================================================================
-// HERO INSTRUMENT DECK (B1: 48-LED Linear Matrix / B2: 48-Capsule Radar)
+// TE-01 HERO DECK + INTERACTIVE 48-LED SCRUBBING MATRIX
 // ====================================================================
 @Composable
 private fun HardwareHeroDeck(
@@ -1065,14 +1247,12 @@ private fun HardwareHeroDeck(
     nextBlock: ScheduleBlock?,
     nowMin: Int,
     isToday: Boolean,
-    accent: Color,
-    isRadarMode: Boolean
+    accent: Color
 ) {
-    val hw = LocalHardwarePalette.current
+    val hw = LocalTe01Palette.current
     val meta = hw.metaOf(status)
 
     HardwareModule(accentBorder = accent.copy(alpha = 0.45f)) {
-        // Instrument telemetry header
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (isToday) LiveLedDot(accent) else Icon(Lucide.Calendar, null, tint = hw.textMuted, modifier = Modifier.size(15.dp))
             Spacer(Modifier.width(6.dp))
@@ -1091,112 +1271,30 @@ private fun HardwareHeroDeck(
 
         Spacer(Modifier.height(10.dp))
 
-        if (!isRadarMode) {
-            // ============================================================
-            // B1 · TE-01 FIELD INSTRUMENT: Recessed Digital LCD + 48-LED Matrix
-            // ============================================================
-            val wellShape = RoundedCornerShape(14.dp)
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(wellShape)
-                    .background(hw.recessedBg)
-                    .border(1.dp, hw.border, wellShape)
-                    .padding(14.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = if (isToday) meta.label.uppercase(Locale.ROOT) else "ОГЛЯД НА ЗАВТРА",
-                            color = hw.textSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            style = MonoTabular
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        if (isToday && currentBlock != null) {
-                            LiveCountdownText(endMinutes = currentBlock.endMin(), color = accent, fontSizeSp = 34)
-                            Text(
-                                text = nextBlock?.let { "ДО ${actionWord(it.status).uppercase(Locale.ROOT)} О ${hm(it.startMin())}" }
-                                    ?: "ДО КІНЦЯ ДОБИ БЕЗ ЗМІН",
-                                color = hw.textSecondary,
-                                fontSize = 11.sp,
-                                style = MonoTabular
-                            )
-                        } else {
-                            val firstOff = blocks.firstOrNull { it.status == SlotStatus.OFF }
-                            Text(
-                                text = firstOff?.let { "${hm(it.startMin())}–${hm(it.endMin())}" } ?: "БЕЗ ВИМКНЕНЬ",
-                                color = if (firstOff != null) hw.powerOff else hw.powerOn,
-                                fontSize = 28.sp,
-                                fontWeight = FontWeight.Bold,
-                                style = MonoTabular
-                            )
-                            Text(
-                                text = if (firstOff != null) "ПЕРШЕ ПЛАНОВЕ ВИМКНЕННЯ" else "СВІТЛО ЦІЛУ ДОБУ",
-                                color = hw.textSecondary,
-                                fontSize = 11.sp,
-                                style = MonoTabular
-                            )
-                        }
-                    }
-
-                    Box(
-                        Modifier
-                            .size(50.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(accent.copy(alpha = 0.14f))
-                            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        AnimatedIconSwap(status) { st ->
-                            Icon(hw.metaOf(st).icon, contentDescription = null, tint = accent, modifier = Modifier.size(24.dp))
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(14.dp))
-
-                // 48-Segment Dual-Row Linear LED Matrix (Row 1: 00:00-12:00, Row 2: 12:00-24:00)
-                LinearLedMatrix48(
-                    slots = slots,
-                    nowMin = if (isToday) nowMin else -1
-                )
-            }
-        } else {
-            // ============================================================
-            // B2 · NTH-24 STEALTH CHRONO: 48-Capsule Radial Tactical Radar
-            // ============================================================
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1.06f)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(hw.recessedBg)
-                    .border(1.dp, hw.border, RoundedCornerShape(14.dp))
-                    .padding(10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                TacticalRadar48(
-                    slots = slots,
-                    nowMin = if (isToday) nowMin else -1,
-                    modifier = Modifier.fillMaxSize()
-                )
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    AnimatedIconSwap(status) { st ->
-                        Icon(hw.metaOf(st).icon, contentDescription = null, tint = accent, modifier = Modifier.size(22.dp))
-                    }
-                    Spacer(Modifier.height(4.dp))
+        val wellShape = RoundedCornerShape(14.dp)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(wellShape)
+                .background(hw.recessedBg)
+                .border(1.dp, hw.border, wellShape)
+                .padding(14.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
                     Text(
-                        text = if (isToday) meta.label else "Графік на завтра",
-                        color = hw.textPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
+                        text = if (isToday) meta.label.uppercase(Locale.ROOT) else "ОГЛЯД НА ЗАВТРА",
+                        color = hw.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = MonoTabular
                     )
+                    Spacer(Modifier.height(2.dp))
                     if (isToday && currentBlock != null) {
-                        LiveCountdownText(endMinutes = currentBlock.endMin(), color = accent, fontSizeSp = 28)
+                        LiveCountdownText(endMinutes = currentBlock.endMin(), color = accent, fontSizeSp = 34)
                         Text(
-                            text = nextBlock?.let { "→ ${hm(it.startMin())} ${actionWord(it.status)}" } ?: "до 24:00",
+                            text = nextBlock?.let { "ДО ${actionWord(it.status).uppercase(Locale.ROOT)} О ${hm(it.startMin())}" }
+                                ?: "ДО КІНЦЯ ДОБИ БЕЗ ЗМІН",
                             color = hw.textSecondary,
                             fontSize = 11.sp,
                             style = MonoTabular
@@ -1204,20 +1302,45 @@ private fun HardwareHeroDeck(
                     } else {
                         val firstOff = blocks.firstOrNull { it.status == SlotStatus.OFF }
                         Text(
-                            text = firstOff?.let { hm(it.startMin()) } ?: "24/7 ON",
+                            text = firstOff?.let { "${hm(it.startMin())}–${hm(it.endMin())}" } ?: "БЕЗ ВИМКНЕНЬ",
                             color = if (firstOff != null) hw.powerOff else hw.powerOn,
                             fontSize = 28.sp,
                             fontWeight = FontWeight.Bold,
                             style = MonoTabular
                         )
+                        Text(
+                            text = if (firstOff != null) "ПЕРШЕ ПЛАНОВЕ ВИМКНЕННЯ" else "СВІТЛО ЦІЛУ ДОБУ",
+                            color = hw.textSecondary,
+                            fontSize = 11.sp,
+                            style = MonoTabular
+                        )
+                    }
+                }
+
+                Box(
+                    Modifier
+                        .size(50.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(accent.copy(alpha = 0.14f))
+                        .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AnimatedIconSwap(status) { st ->
+                        Icon(hw.metaOf(st).icon, contentDescription = null, tint = accent, modifier = Modifier.size(24.dp))
                     }
                 }
             }
+
+            Spacer(Modifier.height(14.dp))
+
+            InteractiveLedMatrix48(
+                slots = slots,
+                nowMin = if (isToday) nowMin else -1
+            )
         }
 
         Spacer(Modifier.height(10.dp))
 
-        // Engraved Hardware Legend Strip
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
             LedLegendItem(hw.powerOn, "СВІТЛО")
             LedLegendItem(hw.powerOff, "ВИМКНЕННЯ")
@@ -1228,7 +1351,7 @@ private fun HardwareHeroDeck(
 
 @Composable
 private fun LedLegendItem(color: Color, label: String) {
-    val hw = LocalHardwarePalette.current
+    val hw = LocalTe01Palette.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(width = 10.dp, height = 5.dp).clip(RoundedCornerShape(2.dp)).background(color))
         Spacer(Modifier.width(5.dp))
@@ -1237,20 +1360,32 @@ private fun LedLegendItem(color: Color, label: String) {
 }
 
 /**
- * B1 Hero Matrix: 48 physical LED segments split into AM (00:00–12:00, 24 LEDs)
- * and PM (12:00–24:00, 24 LEDs) with crosshair frame on the active slot.
+ * Interactive 48-LED Matrix: tap or drag across any of the 48 half-hour LED segments
+ * to inspect exact time & status with haptic tick feedback!
  */
 @Composable
-private fun LinearLedMatrix48(slots: List<TimeSlot>, nowMin: Int) {
-    val hw = LocalHardwarePalette.current
+private fun InteractiveLedMatrix48(slots: List<TimeSlot>, nowMin: Int) {
+    val hw = LocalTe01Palette.current
+    val haptic = LocalHapticFeedback.current
     val reducedMotion = LocalReducedMotion.current
     val reveal = remember { Animatable(if (reducedMotion) 1f else 0f) }
+
+    var inspectedIdx by remember(slots) { mutableStateOf<Int?>(null) }
+
+    // Auto-clear inspector readout after 4.5 seconds of inactivity
+    LaunchedEffect(inspectedIdx) {
+        if (inspectedIdx != null) {
+            delay(4500L)
+            inspectedIdx = null
+        }
+    }
+
     LaunchedEffect(slots, reducedMotion) {
         if (reducedMotion) {
             reveal.snapTo(1f)
         } else {
             reveal.snapTo(0f)
-            reveal.animateTo(1f, tween(550, easing = EaseStandard))
+            reveal.animateTo(1f, tween(520, easing = EaseStandard))
         }
     }
 
@@ -1265,28 +1400,85 @@ private fun LinearLedMatrix48(slots: List<TimeSlot>, nowMin: Int) {
     val currentIdx = if (nowMin >= 0) (nowMin / 30).coerceIn(0, 47) else -1
 
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        // Row 1: 00:00 - 12:00
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("00:00", color = hw.textMuted, fontSize = 10.sp, style = MonoTabular)
-            Text("06:00", color = hw.textMuted, fontSize = 10.sp, style = MonoTabular)
-            Text("12:00", color = hw.textMuted, fontSize = 10.sp, style = MonoTabular)
+        // Inspector readout pill (or subtle tap hint)
+        AnimatedContent(
+            targetState = inspectedIdx,
+            transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(100)) },
+            label = "ledInspector"
+        ) { sel ->
+            if (sel != null) {
+                val st = statusByIndex[sel]
+                val stMeta = hw.metaOf(st)
+                val startM = sel * 30
+                val endM = startM + 30
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(stMeta.color.copy(alpha = 0.14f))
+                        .border(1.dp, stMeta.color.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(stMeta.color))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "${hm(startM)}–${hm(endM)}",
+                        color = hw.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = MonoTabular
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        stMeta.label.uppercase(Locale.ROOT),
+                        color = stMeta.color,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = MonoTabular
+                    )
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("00:00", color = hw.textMuted, fontSize = 10.sp, style = MonoTabular)
+                    Text("ТОРКНІТЬСЯ LED ДЛЯ ДЕТАЛЕЙ", color = hw.textMuted, fontSize = 9.sp, style = MonoTabular)
+                    Text("12:00", color = hw.textMuted, fontSize = 10.sp, style = MonoTabular)
+                }
+            }
         }
-        LedStripRow(
+
+        // Row 1: 00:00 - 12:00
+        InteractiveLedStripRow(
             statuses = statusByIndex,
             startIndex = 0,
             currentIdx = currentIdx,
-            revealProgress = reveal.value
+            inspectedIdx = inspectedIdx,
+            revealProgress = reveal.value,
+            onSelectIndex = { idx ->
+                if (inspectedIdx != idx) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    inspectedIdx = idx
+                }
+            }
         )
 
         Spacer(Modifier.height(2.dp))
 
         // Row 2: 12:00 - 24:00
-        LedStripRow(
+        InteractiveLedStripRow(
             statuses = statusByIndex,
             startIndex = 24,
             currentIdx = currentIdx,
-            revealProgress = reveal.value
+            inspectedIdx = inspectedIdx,
+            revealProgress = reveal.value,
+            onSelectIndex = { idx ->
+                if (inspectedIdx != idx) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    inspectedIdx = idx
+                }
+            }
         )
+
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("12:00", color = hw.textMuted, fontSize = 10.sp, style = MonoTabular)
             Text("18:00", color = hw.textMuted, fontSize = 10.sp, style = MonoTabular)
@@ -1296,18 +1488,41 @@ private fun LinearLedMatrix48(slots: List<TimeSlot>, nowMin: Int) {
 }
 
 @Composable
-private fun LedStripRow(
+private fun InteractiveLedStripRow(
     statuses: Array<SlotStatus>,
     startIndex: Int,
     currentIdx: Int,
-    revealProgress: Float
+    inspectedIdx: Int?,
+    revealProgress: Float,
+    onSelectIndex: (Int) -> Unit
 ) {
-    val hw = LocalHardwarePalette.current
-    Canvas(Modifier.fillMaxWidth().height(18.dp)) {
+    val hw = LocalTe01Palette.current
+    Canvas(
+        Modifier
+            .fillMaxWidth()
+            .height(24.dp)
+            .pointerInput(startIndex) {
+                detectTapGestures { offset ->
+                    if (size.width > 0) {
+                        val local = ((offset.x / size.width) * 24f).toInt().coerceIn(0, 23)
+                        onSelectIndex(startIndex + local)
+                    }
+                }
+            }
+            .pointerInput(startIndex) {
+                detectHorizontalDragGestures { change, _ ->
+                    if (size.width > 0) {
+                        val local = ((change.position.x / size.width) * 24f).toInt().coerceIn(0, 23)
+                        onSelectIndex(startIndex + local)
+                    }
+                }
+            }
+    ) {
         val count = 24
         val gap = 2.5.dp.toPx()
         val cellW = (size.width - gap * (count - 1)) / count
-        val cellH = size.height
+        val barH = 18.dp.toPx()
+        val topY = (size.height - barH) / 2f
         val corner = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
         val visibleLimit = (48 * revealProgress).toInt()
 
@@ -1317,8 +1532,8 @@ private fun LedStripRow(
             if (globalIdx > visibleLimit) {
                 drawRoundRect(
                     color = Color.White.copy(alpha = 0.05f),
-                    topLeft = Offset(x, 0f),
-                    size = Size(cellW, cellH),
+                    topLeft = Offset(x, topY),
+                    size = Size(cellW, barH),
                     cornerRadius = corner
                 )
                 continue
@@ -1327,19 +1542,20 @@ private fun LedStripRow(
             val baseColor = hw.metaOf(st).color
             val isPast = currentIdx >= 0 && globalIdx < currentIdx
             val isCurrent = globalIdx == currentIdx
+            val isInspected = globalIdx == inspectedIdx
 
             drawRoundRect(
-                color = baseColor.copy(alpha = if (isPast) 0.24f else 0.92f),
-                topLeft = Offset(x, 0f),
-                size = Size(cellW, cellH),
+                color = baseColor.copy(alpha = if (isPast && !isInspected) 0.24f else 0.94f),
+                topLeft = Offset(x, topY),
+                size = Size(cellW, barH),
                 cornerRadius = corner
             )
 
-            if (isCurrent) {
+            if (isInspected || isCurrent) {
                 drawRoundRect(
-                    color = hw.textPrimary,
-                    topLeft = Offset(x - 1.5.dp.toPx(), -1.5.dp.toPx()),
-                    size = Size(cellW + 3.dp.toPx(), cellH + 3.dp.toPx()),
+                    color = if (isInspected) hw.powerSwitching else hw.textPrimary,
+                    topLeft = Offset(x - 1.5.dp.toPx(), topY - 1.5.dp.toPx()),
+                    size = Size(cellW + 3.dp.toPx(), barH + 3.dp.toPx()),
                     cornerRadius = CornerRadius(3.5.dp.toPx(), 3.5.dp.toPx()),
                     style = Stroke(width = 2.dp.toPx())
                 )
@@ -1348,115 +1564,16 @@ private fun LedStripRow(
     }
 }
 
-/**
- * B2 Hero Radar: 48 discrete radial LED capsules arranged as a 24h tactical chronograph.
- */
-@Composable
-private fun TacticalRadar48(
-    slots: List<TimeSlot>,
-    nowMin: Int,
-    modifier: Modifier
-) {
-    val hw = LocalHardwarePalette.current
-    val reducedMotion = LocalReducedMotion.current
-    val reveal = remember { Animatable(if (reducedMotion) 1f else 0f) }
-    LaunchedEffect(slots, reducedMotion) {
-        if (reducedMotion) {
-            reveal.snapTo(1f)
-        } else {
-            reveal.snapTo(0f)
-            reveal.animateTo(1f, tween(650, easing = EaseStandard))
-        }
-    }
-
-    val labelPaint = remember {
-        android.graphics.Paint().apply {
-            color = android.graphics.Color.argb(145, 160, 170, 188)
-            textAlign = android.graphics.Paint.Align.CENTER
-            typeface = android.graphics.Typeface.MONOSPACE
-            isAntiAlias = true
-        }
-    }
-
-    val statusByIndex = remember(slots) {
-        val arr = Array(48) { SlotStatus.UNKNOWN }
-        for (s in slots) {
-            val idx = ((s.startHour * 60 + s.startMinute) / 30).coerceIn(0, 47)
-            arr[idx] = s.status
-        }
-        arr
-    }
-    val currentIdx = if (nowMin >= 0) (nowMin / 30).coerceIn(0, 47) else -1
-
-    Canvas(modifier) {
-        val center = Offset(size.width / 2f, size.height / 2f)
-        val outerR = size.minDimension / 2f - 6.dp.toPx()
-        val innerR = outerR - 14.dp.toPx()
-        val visibleCount = (48 * reveal.value).toInt()
-
-        // Corner crosshair marks
-        val cLen = 8.dp.toPx()
-        val cCol = hw.border
-        drawLine(cCol, Offset(0f, 0f), Offset(cLen, 0f), 1.5f)
-        drawLine(cCol, Offset(0f, 0f), Offset(0f, cLen), 1.5f)
-        drawLine(cCol, Offset(size.width, 0f), Offset(size.width - cLen, 0f), 1.5f)
-        drawLine(cCol, Offset(size.width, 0f), Offset(size.width, cLen), 1.5f)
-        drawLine(cCol, Offset(0f, size.height), Offset(cLen, size.height), 1.5f)
-        drawLine(cCol, Offset(0f, size.height), Offset(0f, size.height - cLen), 1.5f)
-        drawLine(cCol, Offset(size.width, size.height), Offset(size.width - cLen, size.height), 1.5f)
-        drawLine(cCol, Offset(size.width, size.height), Offset(size.width, size.height - cLen), 1.5f)
-
-        for (i in 0 until 48) {
-            val deg = i * (360.0 / 48.0) - 90.0 + 3.75
-            val rad = Math.toRadians(deg)
-            val cosA = cos(rad).toFloat()
-            val sinA = sin(rad).toFloat()
-            val isCurrent = i == currentIdx
-            val isPast = currentIdx >= 0 && i < currentIdx
-            val rStart = if (isCurrent) innerR - 4.dp.toPx() else innerR
-            val rEnd = if (isCurrent) outerR + 2.dp.toPx() else outerR
-
-            val col = if (i > visibleCount) {
-                Color.White.copy(alpha = 0.07f)
-            } else {
-                hw.metaOf(statusByIndex[i]).color.copy(alpha = if (isPast) 0.25f else 1f)
-            }
-
-            drawLine(
-                color = col,
-                start = Offset(center.x + rStart * cosA, center.y + rStart * sinA),
-                end = Offset(center.x + rEnd * cosA, center.y + rEnd * sinA),
-                strokeWidth = if (isCurrent) 4.2.dp.toPx() else 2.8.dp.toPx(),
-                cap = StrokeCap.Round
-            )
-        }
-
-        // Cardinal 24h dial coordinates
-        labelPaint.textSize = 10.dp.toPx()
-        for (h in listOf(0, 6, 12, 18)) {
-            val a = Math.toRadians(h / 24.0 * 360.0 - 90.0)
-            val r = innerR - 12.dp.toPx()
-            drawContext.canvas.nativeCanvas.drawText(
-                String.format(Locale.US, "%02d", h),
-                center.x + r * cos(a).toFloat(),
-                center.y + r * sin(a).toFloat() + labelPaint.textSize / 3f,
-                labelPaint
-            )
-        }
-    }
-}
-
 // ====================================================================
-// MECHANICAL 3D KEYCAP REFRESH BUTTON (Thumb-friendly >= 54dp height)
+// MECHANICAL 3D KEYCAP REFRESH BUTTON
 // ====================================================================
 @Composable
 private fun MechanicalRefreshKey(
     isLoading: Boolean,
     lastCheckTime: String,
-    accent: Color,
     onRefresh: () -> Unit
 ) {
-    val hw = LocalHardwarePalette.current
+    val hw = LocalTe01Palette.current
     val reducedMotion = LocalReducedMotion.current
     val rotation = remember { Animatable(0f) }
 
@@ -1481,13 +1598,12 @@ private fun MechanicalRefreshKey(
     }
 
     val shape = RoundedCornerShape(14.dp)
-    // Outer 3D keycap base lip + inner keycap face
     Box(
         Modifier
             .fillMaxWidth()
             .hardwareKeyClick(enabled = !isLoading, travelDp = 2.5.dp, onClick = onRefresh)
             .clip(shape)
-            .background(if (hw.isStealthOled) accent.copy(alpha = 0.55f) else hw.ctaLip)
+            .background(hw.ctaLip)
             .padding(bottom = 3.dp)
     ) {
         Row(
@@ -1496,28 +1612,17 @@ private fun MechanicalRefreshKey(
                 .heightIn(min = 54.dp)
                 .clip(shape)
                 .background(hw.ctaBg)
-                .border(
-                    width = 1.dp,
-                    color = if (hw.isStealthOled) accent.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.45f),
-                    shape = shape
-                )
+                .border(1.dp, Color.White.copy(alpha = 0.45f), shape)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(if (hw.isStealthOled) accent else hw.accentSignal)
-            )
+            Box(Modifier.size(8.dp).clip(CircleShape).background(hw.accentSignal))
             Spacer(Modifier.width(10.dp))
             Icon(
                 Lucide.RefreshCw,
                 contentDescription = "Оновити графік",
                 tint = hw.ctaFg,
-                modifier = Modifier
-                    .size(19.dp)
-                    .graphicsLayer { rotationZ = rotation.value }
+                modifier = Modifier.size(19.dp).graphicsLayer { rotationZ = rotation.value }
             )
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
@@ -1528,28 +1633,19 @@ private fun MechanicalRefreshKey(
                     fontWeight = FontWeight.Bold,
                     style = MonoTabular
                 )
-                Text(
-                    text = "Оновлено: $lastCheckTime",
-                    color = hw.ctaFg.copy(alpha = 0.68f),
-                    fontSize = 11.sp
-                )
+                Text("Оновлено: $lastCheckTime", color = hw.ctaFg.copy(alpha = 0.68f), fontSize = 11.sp)
             }
-            Icon(
-                Lucide.ChevronRight,
-                contentDescription = null,
-                tint = hw.ctaFg.copy(alpha = 0.7f),
-                modifier = Modifier.size(18.dp)
-            )
+            Icon(Lucide.ChevronRight, contentDescription = null, tint = hw.ctaFg.copy(alpha = 0.7f), modifier = Modifier.size(18.dp))
         }
     }
 }
 
 // ====================================================================
-// STATS ROW: "Зі світлом" / "Без світла" (Lucide Lightbulb / LightbulbOff)
+// STATS ROW: "Зі світлом" / "Без світла"
 // ====================================================================
 @Composable
 private fun HardwareStatsRow(stats: ScheduleStats?) {
-    val hw = LocalHardwarePalette.current
+    val hw = LocalTe01Palette.current
     val on = stats?.hoursOn ?: 0.0
     val off = stats?.hoursOff ?: 0.0
     val sw = stats?.hoursSwitching ?: 0.0
@@ -1598,7 +1694,7 @@ private fun HardwareStatTile(
     share: Float,
     color: Color
 ) {
-    val hw = LocalHardwarePalette.current
+    val hw = LocalTe01Palette.current
     val reducedMotion = LocalReducedMotion.current
     val animatedHours by animateFloatAsState(
         targetValue = hours.toFloat(),
@@ -1621,13 +1717,7 @@ private fun HardwareStatTile(
         Spacer(Modifier.height(10.dp))
         Text(label, color = hw.textSecondary, fontSize = 12.sp)
         Row(verticalAlignment = Alignment.Bottom) {
-            Text(
-                formatHours(displayHours),
-                color = color,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Bold,
-                style = MonoTabular
-            )
+            Text(formatHours(displayHours), color = color, fontSize = 26.sp, fontWeight = FontWeight.Bold, style = MonoTabular)
             Spacer(Modifier.width(4.dp))
             Text("ГОД", color = hw.textMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, style = MonoTabular, modifier = Modifier.padding(bottom = 5.dp))
         }
@@ -1638,7 +1728,7 @@ private fun HardwareStatTile(
 
 @Composable
 private fun SegmentedBarMeter(progress: Float, color: Color) {
-    val hw = LocalHardwarePalette.current
+    val hw = LocalTe01Palette.current
     val anim by animateFloatAsState(progress.coerceIn(0f, 1f), tween(450, easing = EaseStandard), label = "segMeter")
     Canvas(Modifier.fillMaxWidth().height(6.dp)) {
         val segs = 12
@@ -1657,7 +1747,7 @@ private fun SegmentedBarMeter(progress: Float, color: Color) {
 }
 
 // ====================================================================
-// SMART APPLIANCE PLANNER (44dp+ hardware selector keys)
+// SMART APPLIANCE PLANNER
 // ====================================================================
 @Composable
 private fun HardwarePlannerDeck(
@@ -1666,7 +1756,7 @@ private fun HardwarePlannerDeck(
     hours: Int,
     onHours: (Int) -> Unit
 ) {
-    val hw = LocalHardwarePalette.current
+    val hw = LocalTe01Palette.current
     val reducedMotion = LocalReducedMotion.current
 
     HardwareModule(
@@ -1737,11 +1827,7 @@ private fun HardwarePlannerDeck(
                 ) {
                     Icon(Lucide.Info, null, tint = hw.textMuted, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(
-                        "Вікон зі світлом від $targetHours год до кінця доби немає",
-                        color = hw.textSecondary,
-                        fontSize = 12.sp
-                    )
+                    Text("Вікон зі світлом від $targetHours год до кінця доби немає", color = hw.textSecondary, fontSize = 12.sp)
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1760,13 +1846,7 @@ private fun HardwarePlannerDeck(
                             Box(Modifier.width(3.dp).height(28.dp).clip(CircleShape).background(hw.powerOn))
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(
-                                    "${hm(s)} – ${hm(e)}",
-                                    color = hw.textPrimary,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    style = MonoTabular
-                                )
+                                Text("${hm(s)} – ${hm(e)}", color = hw.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold, style = MonoTabular)
                                 Text("тривалість ${formatDuration(d)}", color = hw.textSecondary, fontSize = 11.sp)
                             }
                             if (isNow) HardwareTag("ЗАРАЗ", hw.powerOn)
@@ -1789,7 +1869,7 @@ private fun HardwareTimelineDeck(
     showPast: Boolean,
     onTogglePast: () -> Unit
 ) {
-    val hw = LocalHardwarePalette.current
+    val hw = LocalTe01Palette.current
     val (past, upcoming) = if (refMin >= 0) blocks.partition { it.endMin() <= refMin }
     else Pair(emptyList<ScheduleBlock>(), blocks)
 
@@ -1842,7 +1922,7 @@ private fun HardwareTimelineDeck(
 
 @Composable
 private fun HardwareTimelineRow(block: ScheduleBlock, isCurrent: Boolean, isPast: Boolean, isLast: Boolean) {
-    val hw = LocalHardwarePalette.current
+    val hw = LocalTe01Palette.current
     val meta = hw.metaOf(block.status)
     val color = meta.color
     val rowShape = RoundedCornerShape(12.dp)
@@ -1850,12 +1930,7 @@ private fun HardwareTimelineRow(block: ScheduleBlock, isCurrent: Boolean, isPast
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).alpha(if (isPast) 0.42f else 1f)) {
         Column(Modifier.width(22.dp).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.height(18.dp))
-            Box(
-                Modifier
-                    .size(if (isCurrent) 10.dp else 7.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(color)
-            )
+            Box(Modifier.size(if (isCurrent) 10.dp else 7.dp).clip(RoundedCornerShape(2.dp)).background(color))
             if (!isLast) {
                 Box(Modifier.width(1.5.dp).weight(1f).background(hw.border))
             }
@@ -1866,62 +1941,28 @@ private fun HardwareTimelineRow(block: ScheduleBlock, isCurrent: Boolean, isPast
                 .padding(vertical = 3.dp)
                 .clip(rowShape)
                 .background(if (isCurrent) hw.recessedBg else Color.Transparent)
-                .then(
-                    if (isCurrent) Modifier.border(1.dp, color.copy(alpha = 0.45f), rowShape) else Modifier
-                )
+                .then(if (isCurrent) Modifier.border(1.dp, color.copy(alpha = 0.45f), rowShape) else Modifier)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(meta.icon, contentDescription = null, tint = color, modifier = Modifier.size(17.dp))
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text(
-                    "${hm(block.startMin())} – ${hm(block.endMin())}",
-                    color = hw.textPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    style = MonoTabular
-                )
+                Text("${hm(block.startMin())} – ${hm(block.endMin())}", color = hw.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold, style = MonoTabular)
                 Text(meta.label, color = hw.textSecondary, fontSize = 12.sp)
             }
             if (isCurrent) {
                 HardwareTag("LIVE", color)
                 Spacer(Modifier.width(8.dp))
             }
-            Text(
-                formatDuration(block.durationMinutes),
-                color = hw.textMuted,
-                fontSize = 11.sp,
-                style = MonoTabular
-            )
+            Text(formatDuration(block.durationMinutes), color = hw.textMuted, fontSize = 11.sp, style = MonoTabular)
         }
     }
 }
 
 // ====================================================================
-// 12-QUEUE HARDWARE SWITCHBOARD (Instant 0ms switching)
+// 12-QUEUE HARDWARE GRID (Inside ModalBottomSheet)
 // ====================================================================
-@Composable
-private fun HardwareQueueSwitchboard(
-    allQueues: Map<String, DailySchedule?>,
-    selected: String,
-    nowMin: Int,
-    onSelect: (String) -> Unit
-) {
-    val hw = LocalHardwarePalette.current
-    HardwareModule {
-        ModuleHeader(
-            icon = Lucide.LayoutGrid,
-            color = hw.powerOn,
-            code = "MATRIX 12Q // ПОЛТАВСЬКА ОБЛ.",
-            title = "Комутатор усіх черг",
-            subtitle = "Стан мережі зараз по всіх 12 підчергах — торкніться для вибору"
-        )
-        Spacer(Modifier.height(12.dp))
-        HardwareQueueGrid(allQueues, selected, nowMin, onSelect)
-    }
-}
-
 @Composable
 private fun HardwareQueueGrid(
     allQueues: Map<String, DailySchedule?>,
@@ -1949,7 +1990,7 @@ private fun QueueSwitchKey(
     nowMin: Int,
     onClick: () -> Unit
 ) {
-    val hw = LocalHardwarePalette.current
+    val hw = LocalTe01Palette.current
     val blocks = remember(schedule) { groupSlotsIntoBlocks(schedule?.slots ?: emptyList()) }
     val cb = remember(blocks, nowMin) { currentBlockOf(blocks, nowMin) }
     val status = cb?.status ?: SlotStatus.UNKNOWN
@@ -1967,54 +2008,28 @@ private fun QueueSwitchKey(
             .heightIn(min = 68.dp)
             .clip(shape)
             .background(if (isSelected) color.copy(alpha = 0.14f) else hw.recessedBg)
-            .border(
-                width = if (isSelected) 1.5.dp else 1.dp,
-                color = if (isSelected) color else hw.border,
-                shape = shape
-            )
+            .border(if (isSelected) 1.5.dp else 1.dp, if (isSelected) color else hw.border, shape)
             .hardwareKeyClick(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 9.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                queue,
-                color = hw.textPrimary,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                style = MonoTabular
-            )
+            Text(queue, color = hw.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold, style = MonoTabular)
             Spacer(Modifier.weight(1f))
-            if (isSelected) {
-                Icon(Lucide.Check, contentDescription = "Обрано", tint = color, modifier = Modifier.size(14.dp))
-            } else {
-                Box(Modifier.size(7.dp).clip(CircleShape).background(color))
-            }
+            if (isSelected) Icon(Lucide.Check, contentDescription = "Обрано", tint = color, modifier = Modifier.size(14.dp))
+            else Box(Modifier.size(7.dp).clip(CircleShape).background(color))
         }
         Spacer(Modifier.height(4.dp))
-        Text(
-            shortLabel,
-            color = color,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            style = MonoTabular,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            if (cb != null) "до ${hm(cb.endMin())}" else "—",
-            color = hw.textMuted,
-            fontSize = 11.sp,
-            style = MonoTabular
-        )
+        Text(shortLabel, color = color, fontSize = 10.sp, fontWeight = FontWeight.Bold, style = MonoTabular, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(if (cb != null) "до ${hm(cb.endMin())}" else "—", color = hw.textMuted, fontSize = 11.sp, style = MonoTabular)
     }
 }
 
 // ====================================================================
-// HARDWARE BANNERS & EMPTY TOMORROW DECK (48dp close/retry hit areas)
+// HARDWARE BANNERS & EMPTY TOMORROW DECK
 // ====================================================================
 @Composable
 private fun HardwareErrorBanner(hasCache: Boolean, onRetry: () -> Unit) {
-    val hw = LocalHardwarePalette.current
+    val hw = LocalTe01Palette.current
     val shape = RoundedCornerShape(14.dp)
     Row(
         Modifier
@@ -2052,7 +2067,7 @@ private fun HardwareErrorBanner(hasCache: Boolean, onRetry: () -> Unit) {
 
 @Composable
 private fun HardwareEmergencyBanner(events: List<EmergencyEvent>, onDismiss: () -> Unit) {
-    val hw = LocalHardwarePalette.current
+    val hw = LocalTe01Palette.current
     val ev = events.first()
     val label = if (ev.typeId == 2) "СГАВ" else "ГАВ"
     val details = buildString {
@@ -2080,12 +2095,8 @@ private fun HardwareEmergencyBanner(events: List<EmergencyEvent>, onDismiss: () 
             Spacer(Modifier.height(2.dp))
             Text(details, color = hw.textPrimary, fontSize = 12.sp, lineHeight = 16.sp)
         }
-        // Full 48dp accessible hit area for dismiss button
         Box(
-            Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .hardwareKeyClick(onClick = onDismiss),
+            Modifier.size(48.dp).clip(CircleShape).hardwareKeyClick(onClick = onDismiss),
             contentAlignment = Alignment.Center
         ) {
             Icon(Lucide.X, contentDescription = "Закрити", tint = hw.textSecondary, modifier = Modifier.size(18.dp))
@@ -2095,7 +2106,7 @@ private fun HardwareEmergencyBanner(events: List<EmergencyEvent>, onDismiss: () 
 
 @Composable
 private fun HardwareEmptyTomorrowDeck(isLoading: Boolean, onRefresh: () -> Unit) {
-    val hw = LocalHardwarePalette.current
+    val hw = LocalTe01Palette.current
     HardwareModule {
         Column(
             Modifier.fillMaxWidth().padding(vertical = 16.dp),
@@ -2103,28 +2114,11 @@ private fun HardwareEmptyTomorrowDeck(isLoading: Boolean, onRefresh: () -> Unit)
         ) {
             HardwareIconWell(Lucide.Hourglass, hw.powerSwitching, 52.dp)
             Spacer(Modifier.height(12.dp))
-            Text(
-                "STANDBY // ОЧІКУВАННЯ ДАНИХ",
-                color = hw.powerSwitching,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                style = MonoTabular
-            )
+            Text("STANDBY // ОЧІКУВАННЯ ДАНИХ", color = hw.powerSwitching, fontSize = 11.sp, fontWeight = FontWeight.Bold, style = MonoTabular)
             Spacer(Modifier.height(4.dp))
-            Text(
-                "Графік на завтра ще не опубліковано",
-                color = hw.textPrimary,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            )
+            Text("Графік на завтра ще не опубліковано", color = hw.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
             Spacer(Modifier.height(6.dp))
-            Text(
-                "Обленерго публікує розклад увечері. Автоперевірка кожні 3 хвилини.",
-                color = hw.textSecondary,
-                fontSize = 12.sp,
-                textAlign = TextAlign.Center
-            )
+            Text("Обленерго публікує розклад увечері. Автоперевірка кожні 3 хвилини.", color = hw.textSecondary, fontSize = 12.sp, textAlign = TextAlign.Center)
             Spacer(Modifier.height(14.dp))
             Box(
                 Modifier

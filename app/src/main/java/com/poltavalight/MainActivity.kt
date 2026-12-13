@@ -24,12 +24,14 @@ import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import com.poltavalight.data.CheckResult
+import com.poltavalight.data.NotificationSettings
 import com.poltavalight.data.ScheduleRepository
 import com.poltavalight.ui.MainScreen
-import com.poltavalight.ui.theme.LocalHardwarePalette
+import com.poltavalight.ui.theme.LocalTe01Palette
 import com.poltavalight.ui.theme.PoltavaLightTheme
 import com.poltavalight.widget.LightAppWidgetProvider
 import com.poltavalight.widget.SplitAppWidgetProvider
+import com.poltavalight.worker.NotificationHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -37,6 +39,7 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
 
     private lateinit var repository: ScheduleRepository
+    private lateinit var notificationHelper: NotificationHelper
     private val isChargingState = mutableStateOf(false)
 
     private val powerReceiver = object : BroadcastReceiver() {
@@ -67,6 +70,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         repository = ScheduleRepository(this)
+        notificationHelper = NotificationHelper(this)
         checkBatteryState()
 
         val filter = IntentFilter().apply {
@@ -76,13 +80,15 @@ class MainActivity : ComponentActivity() {
         }
         registerReceiver(powerReceiver, filter)
 
-        requestBatteryOptimizationExemption()
+        // Ask for battery optimization exemption only once on first launch
+        if (!repository.hasAskedBatteryOptimization()) {
+            repository.markBatteryOptimizationAsked()
+            requestBatteryOptimizationExemption()
+        }
 
         setContent {
-            var hardwareVariant by remember { mutableIntStateOf(repository.getHardwareVariant()) }
-
-            PoltavaLightTheme(hardwareVariant = hardwareVariant) {
-                val hw = LocalHardwarePalette.current
+            PoltavaLightTheme {
+                val hw = LocalTe01Palette.current
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = hw.chassisBg
@@ -98,12 +104,22 @@ class MainActivity : ComponentActivity() {
                         mutableStateOf(checkResult?.schedule == null)
                     }
                     var lastCheckTime by remember { mutableStateOf(repository.getRelativeUpdateTime()) }
-                    var isNotificationsEnabled by remember { mutableStateOf(repository.isNotificationsEnabled()) }
+                    var notificationSettings by remember {
+                        mutableStateOf(repository.getNotificationSettings())
+                    }
                     val savedQueues = remember { repository.getSavedQueues() }
                     var allQueues by remember { mutableStateOf(repository.getCachedAllQueues()) }
                     val isCharging by isChargingState
 
                     val scope = rememberCoroutineScope()
+
+                    fun syncOngoing(queue: String, schedule: com.poltavalight.data.DailySchedule?, settings: NotificationSettings) {
+                        notificationHelper.syncOngoingStatusNotification(
+                            queueNumber = queue,
+                            schedule = schedule,
+                            enabled = settings.enabled && settings.ongoingIndicatorEnabled
+                        )
+                    }
 
                     fun refresh(queue: String = selectedQueueNumber) {
                         isLoading = true
@@ -115,6 +131,9 @@ class MainActivity : ComponentActivity() {
                                     result.emergencies
                                 )
                             }
+                            if (result.tomorrowSchedule != null && result.tomorrowSchedule.rawHash.isNotEmpty()) {
+                                repository.saveTomorrowHash(result.tomorrowSchedule.rawHash)
+                            }
                             val freshQueues = repository.getCachedAllQueues()
                             val relTime = repository.getRelativeUpdateTime()
                             withContext(Dispatchers.Main) {
@@ -122,6 +141,7 @@ class MainActivity : ComponentActivity() {
                                 allQueues = freshQueues
                                 lastCheckTime = relTime
                                 isLoading = false
+                                syncOngoing(queue, result.schedule, notificationSettings)
                                 LightAppWidgetProvider.updateAllWidgets(this@MainActivity)
                                 SplitAppWidgetProvider.updateAllWidgets(this@MainActivity)
                             }
@@ -129,6 +149,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                     LaunchedEffect(Unit) {
+                        syncOngoing(initialQueue, checkResult?.schedule, notificationSettings)
                         refresh(initialQueue)
                     }
 
@@ -140,34 +161,35 @@ class MainActivity : ComponentActivity() {
                         selectedQueueNumber = selectedQueueNumber,
                         selectedQueueLabel = selectedQueueLabel,
                         savedQueues = savedQueues,
-                        isNotificationsEnabled = isNotificationsEnabled,
+                        notificationSettings = notificationSettings,
                         allQueues = allQueues,
-                        hardwareVariant = hardwareVariant,
-                        onToggleHardwareVariant = { newVariant ->
-                            hardwareVariant = newVariant
-                            repository.setHardwareVariant(newVariant)
+                        onUpdateNotificationSettings = { newSettings ->
+                            applyNotificationSettings(
+                                newSettings = newSettings,
+                                onApplied = { saved ->
+                                    notificationSettings = saved
+                                    syncOngoing(selectedQueueNumber, checkResult?.schedule, saved)
+                                }
+                            )
+                        },
+                        onOpenBatterySettings = {
+                            requestBatteryOptimizationExemption()
                         },
                         onQueueSelected = { queue ->
                             selectedQueueNumber = queue.queueNumber
                             selectedQueueLabel = queue.label
                             repository.setSelectedQueue(queue.queueNumber, queue.label)
 
-                            // Instant 0ms switch from multi-queue cache + immediate widget sync
                             val cached = repository.getCachedCheckResult(queue.queueNumber)
                             if (cached.schedule != null) {
                                 checkResult = cached
                             }
+                            syncOngoing(queue.queueNumber, cached.schedule, notificationSettings)
                             LightAppWidgetProvider.updateAllWidgets(this@MainActivity)
                             SplitAppWidgetProvider.updateAllWidgets(this@MainActivity)
 
-                            // Only hit network if cache is missing or older than 90s
                             if (cached.schedule == null || !repository.isCacheFresh()) {
                                 refresh(queue.queueNumber)
-                            }
-                        },
-                        onToggleNotifications = {
-                            handleNotificationToggle(isNotificationsEnabled) { newState ->
-                                isNotificationsEnabled = newState
                             }
                         },
                         onRefresh = { refresh() },
@@ -185,20 +207,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun handleNotificationToggle(
-        currentEnabled: Boolean,
-        onStateChanged: (Boolean) -> Unit
+    private fun applyNotificationSettings(
+        newSettings: NotificationSettings,
+        onApplied: (NotificationSettings) -> Unit
     ) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (newSettings.enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val hasPermission = ContextCompat.checkSelfPermission(
                 this, Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
 
             if (!hasPermission) {
                 onNotificationPermissionResult = { granted ->
-                    repository.setNotificationsEnabled(granted)
-                    onStateChanged(granted)
-                    val msg = if (granted) "Сповіщення увімкнено" else "Потрібен дозвіл для відправки сповіщень"
+                    val finalSettings = if (granted) newSettings else newSettings.copy(enabled = false)
+                    repository.saveNotificationSettings(finalSettings)
+                    onApplied(finalSettings)
+                    val msg = if (granted) "Сповіщення активовано" else "Потрібен дозвіл на сповіщення"
                     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                 }
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -206,14 +229,8 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        val newState = !currentEnabled
-        repository.setNotificationsEnabled(newState)
-        onStateChanged(newState)
-        Toast.makeText(
-            this,
-            if (newState) "Сповіщення увімкнено" else "Сповіщення вимкнено",
-            Toast.LENGTH_SHORT
-        ).show()
+        repository.saveNotificationSettings(newSettings)
+        onApplied(newSettings)
     }
 
     override fun onResume() {
@@ -249,6 +266,8 @@ class MainActivity : ComponentActivity() {
             } catch (_: Exception) {
                 // Ignore
             }
+        } else {
+            Toast.makeText(this, "Фонова робота вже дозволена без обмежень", Toast.LENGTH_SHORT).show()
         }
     }
 }

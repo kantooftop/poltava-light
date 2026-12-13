@@ -287,6 +287,21 @@ data class CheckResult(
     val tomorrowSchedule: DailySchedule? = null // For previewing tomorrow
 )
 
+/**
+ * Flexible notification & lock-screen live indicator preferences.
+ */
+@Immutable
+data class NotificationSettings(
+    val enabled: Boolean = true,
+    val emergencyEnabled: Boolean = true,
+    val scheduleChangeEnabled: Boolean = true,
+    val tomorrowPublishedEnabled: Boolean = true,
+    val reminderEnabled: Boolean = true,
+    val reminderLeadMinutes: Int = 15, // 10, 15, or 30
+    val quietHoursEnabled: Boolean = false, // 23:00 - 07:00
+    val ongoingIndicatorEnabled: Boolean = false
+)
+
 // Helper functions for slots grouping
 fun groupSlotsIntoBlocks(slots: List<TimeSlot>): List<ScheduleBlock> {
     if (slots.isEmpty()) return emptyList()

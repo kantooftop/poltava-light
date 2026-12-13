@@ -5,9 +5,9 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_bg"
     android:orientation="vertical"
-    android:padding="16dp">
+    android:padding="14dp">
 
-    <!-- Top Row: Queue Capsule, Status Badge & Refresh Button -->
+    <!-- Top Row: TE-01 Queue Badge, LED Status & 44dp Hardware Refresh Key -->
     <RelativeLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content">
@@ -20,18 +20,18 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <!-- Queue Pill -->
             <TextView
                 android:id="@+id/widget_queue_title"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:background="@drawable/widget_queue_pill"
+                android:fontFamily="monospace"
                 android:paddingStart="9dp"
+                android:paddingTop="4dp"
                 android:paddingEnd="9dp"
-                android:paddingTop="3dp"
-                android:paddingBottom="3dp"
-                android:text="Черга 6.1"
-                android:textColor="#FFFFFF"
+                android:paddingBottom="4dp"
+                android:text="Q-4.2"
+                android:textColor="#F2EFE9"
                 android:textSize="12sp"
                 android:textStyle="bold" />
 
@@ -40,70 +40,73 @@
                 android:layout_height="12dp"
                 android:layout_marginStart="8dp"
                 android:layout_marginEnd="8dp"
+                android:contentDescription="@null"
                 android:src="@drawable/widget_divider" />
 
-            <!-- Status Dot with pulse glow color -->
             <ImageView
                 android:id="@+id/widget_status_dot"
                 android:layout_width="8dp"
                 android:layout_height="8dp"
+                android:contentDescription="@null"
                 android:src="@drawable/widget_dot_on" />
 
-            <!-- Status Text -->
             <TextView
                 android:id="@+id/widget_status_text"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="6dp"
-                android:text="Світло є"
-                android:textColor="#00E599"
-                android:textSize="13sp"
+                android:fontFamily="monospace"
+                android:text="СВІТЛО Є"
+                android:textColor="#B8FF3B"
+                android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Refresh Button -->
+        <!-- 44dp Accessible Hardware Refresh Key -->
         <ImageView
             android:id="@+id/widget_btn_refresh"
-            android:layout_width="32dp"
-            android:layout_height="32dp"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
             android:layout_alignParentEnd="true"
             android:layout_centerVertical="true"
             android:background="@drawable/widget_button_bg"
             android:contentDescription="@string/refresh"
-            android:padding="7dp"
+            android:padding="11dp"
             android:src="@drawable/ic_refresh_widget" />
     </RelativeLayout>
 
-    <!-- Center Hero Section: Countdown & Actionable Transition Time -->
+    <!-- Center Hero Section -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
         android:gravity="center_vertical"
         android:orientation="vertical"
-        android:paddingTop="6dp"
-        android:paddingBottom="6dp">
+        android:paddingTop="4dp"
+        android:paddingBottom="4dp">
 
         <TextView
             android:id="@+id/widget_timer_text"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Вимкнення о 16:00"
-            android:textColor="#FFFFFF"
-            android:textSize="22sp"
+            android:fontFamily="monospace"
+            android:text="Вимкнення о 16:30"
+            android:textColor="#F2EFE9"
+            android:textSize="20sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/widget_subtitle_text"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="3dp"
-            android:text="Залишилось: через 19 хв"
-            android:textColor="#94A3B8"
-            android:textSize="13sp" />
+            android:layout_marginTop="2dp"
+            android:fontFamily="monospace"
+            android:text="Залишилось: 1 год 29 хв"
+            android:textColor="#A09D92"
+            android:textSize="12sp" />
     </LinearLayout>
 
-    <!-- Bottom Row: Sleek Chip with Next Events & Sync Time -->
+    <!-- Bottom Recessed Telemetry Strip -->
     <LinearLayout
         android:id="@+id/widget_bottom_container"
         android:layout_width="match_parent"
@@ -112,8 +115,8 @@
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="10dp"
-        android:paddingEnd="10dp"
         android:paddingTop="6dp"
+        android:paddingEnd="10dp"
         android:paddingBottom="6dp">
 
         <TextView
@@ -122,9 +125,10 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:ellipsize="end"
+            android:fontFamily="monospace"
             android:maxLines="1"
-            android:text="Далі: 16:00 Вимкнення • 20:00 Світло"
-            android:textColor="#94A3B8"
+            android:text="Далі: 16:30 Вимкн. • 19:00 Світло"
+            android:textColor="#A09D92"
             android:textSize="11sp" />
 
         <TextView
@@ -132,8 +136,9 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginStart="8dp"
+            android:fontFamily="monospace"
             android:text="15:41"
-            android:textColor="#64748B"
+            android:textColor="#6E6C63"
             android:textSize="10sp" />
     </LinearLayout>
 </LinearLayout>

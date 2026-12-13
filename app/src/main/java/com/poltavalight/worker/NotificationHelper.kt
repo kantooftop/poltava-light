@@ -13,8 +13,13 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.poltavalight.MainActivity
 import com.poltavalight.R
+import com.poltavalight.data.DailySchedule
 import com.poltavalight.data.EmergencyEvent
 import com.poltavalight.data.SlotStatus
+import com.poltavalight.data.formatDuration
+import com.poltavalight.data.groupSlotsIntoBlocks
+import java.util.Calendar
+import java.util.Locale
 
 /**
  * Helper for creating and showing notifications in Revolut-inspired tone:
@@ -32,6 +37,7 @@ class NotificationHelper(private val context: Context) {
         private const val NOTIFICATION_ID_SCHEDULE = 1002
         private const val NOTIFICATION_ID_REMINDER = 1003
         private const val NOTIFICATION_ID_ONGOING = 1004
+        private const val NOTIFICATION_ID_TOMORROW = 1005
     }
 
     /**
@@ -140,26 +146,46 @@ class NotificationHelper(private val context: Context) {
     }
 
     /**
-     * Show smart 15-minute advance reminder before OFF or SWITCHING.
+     * Notify user when POE publishes tomorrow's schedule.
+     */
+    fun showTomorrowSchedulePublishedNotification(queueName: String) {
+        if (!hasNotificationPermission()) return
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_SCHEDULE)
+            .setSmallIcon(R.drawable.ic_lucide_clock)
+            .setContentTitle("З'явився графік на завтра")
+            .setContentText("Обленерго опублікувало розклад для $queueName. Торкніться, щоб переглянути.")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(createMainIntent())
+            .build()
+
+        NotificationManagerCompat.from(context)
+            .notify(NOTIFICATION_ID_TOMORROW, notification)
+    }
+
+    /**
+     * Show smart advance reminder before OFF or SWITCHING (10 / 15 / 30 min).
      */
     fun showOutageReminderNotification(
         startTime: String,
         status: SlotStatus,
-        queueName: String
+        queueName: String,
+        leadMinutes: Int = 15
     ) {
         if (!hasNotificationPermission()) return
 
         val (title, text) = when (status) {
             SlotStatus.OFF -> Pair(
-                "Відключення за 15 хв",
+                "Відключення за $leadMinutes хв",
                 "$queueName: відключення о $startTime. Збережіть роботу та зарядіть пристрої!"
             )
             SlotStatus.SWITCHING -> Pair(
-                "Перемикання за 15 хв",
+                "Перемикання за $leadMinutes хв",
                 "$queueName: можливе відключення або перемикання о $startTime."
             )
             else -> Pair(
-                "Зміна статусу за 15 хв",
+                "Зміна статусу за $leadMinutes хв",
                 "$queueName: зміна графіка о $startTime."
             )
         }
@@ -179,17 +205,87 @@ class NotificationHelper(private val context: Context) {
     }
 
     /**
-     * Optional live ongoing notification in status drawer with countdown.
+     * Sync live ongoing status indicator in status drawer & lock screen.
      */
-    fun updateOngoingNotification(queueName: String, statusText: String, subtitleText: String) {
+    fun syncOngoingStatusNotification(
+        queueNumber: String,
+        schedule: DailySchedule?,
+        enabled: Boolean
+    ) {
+        if (!enabled || !hasNotificationPermission()) {
+            cancelOngoingNotification()
+            return
+        }
+        if (schedule == null || schedule.slots.isEmpty()) {
+            updateOngoingNotification(
+                queueName = "Черга $queueNumber",
+                statusText = "Очікування даних",
+                subtitleText = "Торкніться для оновлення графіка",
+                isPowerOn = true
+            )
+            return
+        }
+
+        val cal = Calendar.getInstance()
+        val nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val blocks = groupSlotsIntoBlocks(schedule.slots)
+        val current = blocks.firstOrNull {
+            val s = it.startHour * 60 + it.startMinute
+            val e = it.endHour * 60 + it.endMinute
+            nowMin in s until e
+        } ?: blocks.firstOrNull()
+
+        if (current == null) {
+            cancelOngoingNotification()
+            return
+        }
+
+        val statusLabel = when (current.status) {
+            SlotStatus.ON -> "СВІТЛО Є"
+            SlotStatus.OFF -> "СВІТЛА НЕМАЄ"
+            SlotStatus.SWITCHING -> "ПЕРЕМИКАННЯ"
+            SlotStatus.UNKNOWN -> "НЕВІДОМО"
+        }
+        val endMin = current.endHour * 60 + current.endMinute
+        val remMin = (endMin - nowMin).coerceAtLeast(0)
+        val next = blocks.firstOrNull { (it.startHour * 60 + it.startMinute) >= endMin }
+        val endStr = String.format(Locale.US, "%02d:%02d", current.endHour, current.endMinute)
+        val subtitle = if (next != null) {
+            val nextWord = when (next.status) {
+                SlotStatus.OFF -> "Вимкнення"
+                SlotStatus.ON -> "Увімкнення"
+                SlotStatus.SWITCHING -> "Перемикання"
+                SlotStatus.UNKNOWN -> "Зміна"
+            }
+            "$nextWord о $endStr • залишилось ${formatDuration(remMin)}"
+        } else {
+            "До кінця доби (24:00) • залишилось ${formatDuration(remMin)}"
+        }
+
+        updateOngoingNotification(
+            queueName = "Черга $queueNumber",
+            statusText = statusLabel,
+            subtitleText = subtitle,
+            isPowerOn = current.status != SlotStatus.OFF
+        )
+    }
+
+    fun updateOngoingNotification(
+        queueName: String,
+        statusText: String,
+        subtitleText: String,
+        isPowerOn: Boolean = true
+    ) {
         if (!hasNotificationPermission()) return
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ONGOING)
-            .setSmallIcon(R.drawable.ic_lucide_zap)
-            .setContentTitle("$queueName • $statusText")
+            .setSmallIcon(if (isPowerOn) R.drawable.ic_lucide_zap else R.drawable.ic_lucide_zap_off)
+            .setContentTitle("$queueName · $statusText")
             .setContentText(subtitleText)
             .setOngoing(true)
+            .setSilent(true)
             .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(createMainIntent())
             .build()

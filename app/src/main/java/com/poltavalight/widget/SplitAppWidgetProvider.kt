@@ -79,10 +79,17 @@ class SplitAppWidgetProvider : AppWidgetProvider() {
         super.onReceive(context, intent)
 
         if (intent.action == ACTION_SPLIT_REFRESH) {
+            val pendingResult = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
-                val repo = ScheduleRepository(context)
-                repo.performCheck()
-                updateAllWidgets(context)
+                try {
+                    val repo = ScheduleRepository(context)
+                    repo.performCheck()
+                    updateAllWidgets(context)
+                } catch (_: Exception) {
+                    // Ignore network failure
+                } finally {
+                    pendingResult.finish()
+                }
             }
         } else if (intent.action == ScheduleRepository.ACTION_SCHEDULE_UPDATED) {
             updateAllWidgets(context)

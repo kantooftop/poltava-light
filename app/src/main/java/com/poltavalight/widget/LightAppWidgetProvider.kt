@@ -79,11 +79,17 @@ class LightAppWidgetProvider : AppWidgetProvider() {
         super.onReceive(context, intent)
 
         if (intent.action == ACTION_WIDGET_REFRESH) {
-            // Perform background refresh
+            val pendingResult = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
-                val repo = ScheduleRepository(context)
-                repo.performCheck()
-                updateAllWidgets(context)
+                try {
+                    val repo = ScheduleRepository(context)
+                    repo.performCheck()
+                    updateAllWidgets(context)
+                } catch (_: Exception) {
+                    // Ignore network failure in background refresh
+                } finally {
+                    pendingResult.finish()
+                }
             }
         } else if (intent.action == ScheduleRepository.ACTION_SCHEDULE_UPDATED) {
             updateAllWidgets(context)
@@ -153,12 +159,12 @@ class LightAppWidgetProvider : AppWidgetProvider() {
 
         val currentStatus = currentSlot?.status ?: SlotStatus.UNKNOWN
 
-        // Status text & colors (OKLCH-tuned palette)
+        // Status text & TE-01 hardware LED colors
         val (statusColorHex, statusLabel, statusDotRes) = when (currentStatus) {
-            SlotStatus.ON -> Triple("#00E599", "Світло є", R.drawable.widget_dot_on)
-            SlotStatus.OFF -> Triple("#FF3366", "Світла немає", R.drawable.widget_dot_off)
-            SlotStatus.SWITCHING -> Triple("#FFB020", "Перемикання", R.drawable.widget_dot_switching)
-            SlotStatus.UNKNOWN -> Triple("#94A3B8", "Невідомо", R.drawable.widget_dot_switching)
+            SlotStatus.ON -> Triple("#B8FF3B", "СВІТЛО Є", R.drawable.widget_dot_on)
+            SlotStatus.OFF -> Triple("#FF5A1F", "СВІТЛА НЕМАЄ", R.drawable.widget_dot_off)
+            SlotStatus.SWITCHING -> Triple("#FFB800", "ПЕРЕМИКАННЯ", R.drawable.widget_dot_switching)
+            SlotStatus.UNKNOWN -> Triple("#858379", "НЕВІДОМО", R.drawable.widget_dot_switching)
         }
 
         views.setTextViewText(R.id.widget_status_text, statusLabel)
@@ -177,9 +183,9 @@ class LightAppWidgetProvider : AppWidgetProvider() {
             val remH = remainingMin / 60
             val remM = remainingMin % 60
             val durationText = when {
-                remH > 0 && remM > 0 -> "через $remH год $remM хв"
-                remH > 0 -> "через $remH год"
-                else -> "через $remM хв"
+                remH > 0 && remM > 0 -> "$remH год $remM хв"
+                remH > 0 -> "$remH год"
+                else -> "$remM хв"
             }
             val nextTimeFormatted = String.format(Locale.US, "%02d:%02d", nextSlot.startHour, nextSlot.startMinute)
 
