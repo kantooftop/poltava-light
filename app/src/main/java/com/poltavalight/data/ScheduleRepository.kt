@@ -282,6 +282,16 @@ class ScheduleRepository(private val context: Context) {
         }
     }
 
+    /**
+     * Cached schedules of all 12 queues (null where a queue has not been cached yet).
+     * Used by the "Усі черги зараз" overview.
+     */
+    fun getCachedAllQueues(): Map<String, DailySchedule?> {
+        return ALL_POLTAVA_QUEUES.associateWith { q ->
+            if (prefs.contains("cached_slots_$q")) getCachedSchedule(q) else null
+        }
+    }
+
     private fun cacheTomorrowSchedule(tomorrow: DailySchedule?, queueNumber: String) {
         try {
             val editor = prefs.edit()

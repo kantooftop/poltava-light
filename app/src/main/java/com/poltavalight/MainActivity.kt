@@ -103,6 +103,7 @@ class MainActivity : ComponentActivity() {
                     var lastCheckTime by remember { mutableStateOf(repository.getRelativeUpdateTime()) }
                     var isNotificationsEnabled by remember { mutableStateOf(repository.isNotificationsEnabled()) }
                     val savedQueues = remember { repository.getSavedQueues() }
+                    var allQueues by remember { mutableStateOf(repository.getCachedAllQueues()) }
                     val isCharging by isChargingState
 
                     val scope = rememberCoroutineScope()
@@ -120,6 +121,7 @@ class MainActivity : ComponentActivity() {
                             withContext(Dispatchers.Main) {
                                 checkResult = result
                                 lastCheckTime = repository.getRelativeUpdateTime()
+                                allQueues = repository.getCachedAllQueues()
                                 isLoading = false
                                 LightAppWidgetProvider.updateAllWidgets(this@MainActivity)
                                 SplitAppWidgetProvider.updateAllWidgets(this@MainActivity)
@@ -140,6 +142,7 @@ class MainActivity : ComponentActivity() {
                         selectedQueueLabel = selectedQueueLabel,
                         savedQueues = savedQueues,
                         isNotificationsEnabled = isNotificationsEnabled,
+                        allQueues = allQueues,
                         onQueueSelected = { queue ->
                             selectedQueueNumber = queue.queueNumber
                             selectedQueueLabel = queue.label
